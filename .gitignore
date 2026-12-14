@@ -1,0 +1,5 @@
+alerts/state.json
+alerts/.env
+alerts/snap/
+alerts/dashboard/
+__pycache__/

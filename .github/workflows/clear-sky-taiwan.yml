@@ -1,0 +1,54 @@
+name: clear-sky-taiwan
+
+on:
+  schedule:
+    - cron: "17 */2 * * *"   # 每 2 小時（UTC）跑一次；GitHub 排程可能延遲幾分鐘
+  workflow_dispatch: {}        # 也可以在 Actions 頁面手動執行
+
+concurrency:
+  group: clear-sky-taiwan
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests numpy pillow
+
+      # 用 cache 記住「哪一晚已經通知過」，每次都存成新的 key，下次取最新的
+      - uses: actions/cache@v4
+        with:
+          path: alerts/state.json
+          key: alert-state-${{ github.run_id }}
+          restore-keys: alert-state-
+
+      # 推播（有晴朗夜晚才會發）並同時產生儀表板網頁
+      - run: python alerts/watch.py --dashboard alerts/dashboard
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          CWA_API_KEY: ${{ secrets.CWA_API_KEY }}
+          WINDY_API_KEY: ${{ secrets.WINDY_API_KEY }}
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: alerts/dashboard
+
+  deploy:
+    needs: watch
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

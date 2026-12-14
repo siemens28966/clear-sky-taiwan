@@ -1,0 +1,492 @@
+#!/usr/bin/env python3
+"""天氣監測：特定拍攝地點的夜晚預報晴朗時，用 ntfy 推播到手機。
+
+用法：
+  python alerts/watch.py --dry-run        只印出評估結果，不推播、不記錄
+  python alerts/watch.py --test-notify    送一則測試通知（確認手機收得到）
+  python alerts/watch.py                  正式執行（排程每 1–3 小時跑一次）
+  python alerts/watch.py --force          忽略「同一晚只通知一次」的記錄
+
+環境變數：
+  NTFY_TOPIC     必填（正式推播時）。ntfy 主題名稱，等於密碼，要夠長夠隨機。
+  CWA_API_KEY    選填。中央氣象署開放資料授權碼；沒設就略過 CWA。
+  WINDY_API_KEY  選填。Windy Point Forecast API key；沒設就略過 Windy。
+  STATE_FILE     選填。記錄已通知過的檔案路徑，預設 alerts/state.json。
+"""
+import argparse
+import json
+import math
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import requests
+
+import live  # 即時影像：衛星與攝影機（同資料夾的 live.py）
+
+TZ = timezone(timedelta(hours=8))  # 台灣固定 UTC+8，不用 zoneinfo（Windows 可能沒裝 tzdata）
+HERE = Path(__file__).resolve().parent
+HOUR = timedelta(hours=1)
+
+# ---------------------------------------------------------------- 天文（低精度，誤差約數分鐘）
+
+D2R = math.pi / 180
+
+
+def _norm(a):
+    return a % 360
+
+
+def _jd(dt):
+    return dt.timestamp() / 86400 + 2440587.5
+
+
+def _ecl_to_eq(lon, lat, eps):
+    x = math.cos(lat * D2R) * math.cos(lon * D2R)
+    y = math.cos(eps * D2R) * math.cos(lat * D2R) * math.sin(lon * D2R) - math.sin(eps * D2R) * math.sin(lat * D2R)
+    z = math.sin(eps * D2R) * math.cos(lat * D2R) * math.sin(lon * D2R) + math.cos(eps * D2R) * math.sin(lat * D2R)
+    return _norm(math.atan2(y, x) / D2R), math.asin(z) / D2R
+
+
+def _sun(J):
+    n = J - 2451545
+    L = _norm(280.460 + 0.9856474 * n)
+    g = _norm(357.528 + 0.9856003 * n)
+    lon = _norm(L + 1.915 * math.sin(g * D2R) + 0.020 * math.sin(2 * g * D2R))
+    ra, dec = _ecl_to_eq(lon, 0, 23.439 - 0.0000004 * n)
+    return lon, ra, dec
+
+
+def _moon(J):
+    T = (J - 2451545) / 36525
+    s = lambda a: math.sin(a * D2R)
+    c = lambda a: math.cos(a * D2R)
+    lon = _norm(218.32 + 481267.883 * T + 6.29 * s(134.9 + 477198.85 * T) - 1.27 * s(259.2 - 413335.38 * T)
+                + 0.66 * s(235.7 + 890534.23 * T) + 0.21 * s(269.9 + 954397.70 * T)
+                - 0.19 * s(357.5 + 35999.05 * T) - 0.11 * s(186.6 + 966404.05 * T))
+    lat = (5.13 * s(93.3 + 483202.03 * T) + 0.28 * s(228.2 + 960400.87 * T)
+           - 0.28 * s(318.3 + 6003.18 * T) - 0.17 * s(217.6 - 407332.20 * T))
+    par = (0.9508 + 0.0518 * c(134.9 + 477198.85 * T) + 0.0095 * c(259.2 - 413335.38 * T)
+           + 0.0078 * c(235.7 + 890534.23 * T) + 0.0028 * c(269.9 + 954397.70 * T))
+    ra, dec = _ecl_to_eq(lon, lat, 23.439 - 0.0130 * T)
+    return lon, ra, dec, par
+
+
+def _alt(ra, dec, lst, lat):
+    return math.asin(math.sin(dec * D2R) * math.sin(lat * D2R)
+                     + math.cos(dec * D2R) * math.cos(lat * D2R) * math.cos((lst - ra) * D2R)) / D2R
+
+
+def sky_at(dt, lat, lon):
+    """回傳 (太陽仰角, 月亮仰角, 月亮照明比例 0–1)。月亮仰角含視差修正。"""
+    J = _jd(dt)
+    lst = _norm(280.46061837 + 360.98564736629 * (J - 2451545) + lon)
+    slon, sra, sdec = _sun(J)
+    mlon, mra, mdec, par = _moon(J)
+    sun_alt = _alt(sra, sdec, lst, lat)
+    moon_alt = _alt(mra, mdec, lst, lat) - par * math.cos(_alt(mra, mdec, lst, lat) * D2R)
+    illum = (1 - math.cos((mlon - slon) * D2R)) / 2
+    return sun_alt, moon_alt, illum
+
+
+# ---------------------------------------------------------------- 資料來源
+# 每個來源回傳 {群組名: {序列名: {整點起始時間(台灣時區): 有效雲量 %}}}
+# 群組 = 一個獨立的資料來源（Open-Meteo、7Timer、CWA、Windy）；同群組內的多個模型各自一條序列。
+
+def http_json(method, url, **kw):
+    last = None
+    for _ in range(3):
+        try:
+            r = requests.request(method, url, timeout=30, **kw)
+            r.raise_for_status()
+            return r.json()
+        except Exception as e:  # noqa: BLE001
+            last = e
+    raise last
+
+
+def eff_cloud(total, low, mid, high, low_w):
+    """有效雲量：高山站的低雲在腳下（雲海），權重壓低；中高雲照算。"""
+    parts = [mid, high, low * low_w]
+    parts = [p for p in parts if p is not None]
+    if not parts:
+        return total
+    return max(parts)
+
+
+def fill(series, start, end, val):
+    t = start.replace(minute=0, second=0, microsecond=0)
+    while t < end:
+        series[t] = val
+        t += HOUR
+
+
+MODEL_LABEL = {"ecmwf_ifs025": "ECMWF", "gfs_seamless": "GFS", "icon_seamless": "ICON", "jma_seamless": "JMA"}
+
+
+def src_open_meteo(site, cfg):
+    models = cfg["models"]
+    d = http_json("GET", "https://api.open-meteo.com/v1/forecast", params={
+        "latitude": site["lat"], "longitude": site["lon"],
+        "hourly": "cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high",
+        "models": ",".join(models), "timezone": "Asia/Taipei", "forecast_days": 3,
+    })
+    h = d["hourly"]
+    times = [datetime.fromisoformat(t).replace(tzinfo=TZ) for t in h["time"]]
+    out = {}
+    for m in models:
+        get = lambda k: h.get(f"{k}_{m}")  # noqa: E731
+        tot, low, mid, high = get("cloud_cover"), get("cloud_cover_low"), get("cloud_cover_mid"), get("cloud_cover_high")
+        if not tot:
+            continue
+        s = {}
+        for i, t in enumerate(times):
+            v = eff_cloud(tot[i], (low or [None] * len(times))[i], (mid or [None] * len(times))[i],
+                          (high or [None] * len(times))[i], site["low_cloud_weight"])
+            if v is not None:
+                s[t] = v
+        if s:
+            out[MODEL_LABEL.get(m, m)] = s
+    return {"Open-Meteo": out}
+
+
+SEVEN_TIMER_PCT = {1: 3, 2: 13, 3: 25, 4: 38, 5: 50, 6: 63, 7: 75, 8: 88, 9: 97}
+
+
+def src_seven_timer(site, cfg):
+    d = http_json("GET", "http://www.7timer.info/bin/astro.php", params={
+        "lon": site["lon"], "lat": site["lat"], "ac": 0, "unit": "metric", "output": "json", "tzshift": 0})
+    init = datetime.strptime(d["init"], "%Y%m%d%H").replace(tzinfo=timezone.utc)
+    s = {}
+    for p in d["dataseries"]:
+        t = (init + timedelta(hours=p["timepoint"])).astimezone(TZ)
+        v = SEVEN_TIMER_PCT.get(p["cloudcover"])
+        if v is None:
+            continue
+        fill(s, t - timedelta(hours=1, minutes=30), t + timedelta(hours=1, minutes=30), v)  # 3 小時一格
+    return {"7Timer": {"7Timer": s}}
+
+
+def cwa_wx_to_pct(text):
+    if any(k in text for k in ("雨", "雪", "雷", "霧")):
+        return 100
+    for key, v in (("多雲時陰", 80), ("陰", 90), ("多雲時晴", 35), ("晴時多雲", 20), ("多雲", 60), ("晴", 5)):
+        if key in text:
+            return v
+    return 70
+
+
+def src_cwa(site, cfg):
+    key = os.environ.get("CWA_API_KEY")
+    town = cfg["townships"].get(site["name"])
+    if not key or not town:
+        return {}
+    d = http_json("GET", f"https://opendata.cwa.gov.tw/api/v1/rest/datastore/{cfg['dataset']}",
+                  params={"Authorization": key, "LocationName": town, "ElementName": "天氣現象", "format": "JSON"})
+    s = {}
+    for block in d["records"]["Locations"]:
+        for loc in block["Location"]:
+            if loc["LocationName"] != town:
+                continue
+            for el in loc["WeatherElement"]:
+                for tm in el["Time"]:
+                    start = datetime.fromisoformat(tm.get("StartTime") or tm["DataTime"]).astimezone(TZ)
+                    end = datetime.fromisoformat(tm["EndTime"]).astimezone(TZ) if tm.get("EndTime") else start + timedelta(hours=3)
+                    fill(s, start, end, cwa_wx_to_pct(tm["ElementValue"][0].get("Weather", "")))
+    return {"CWA": {"CWA": s}} if s else {}
+
+
+def src_windy(site, cfg):
+    key = os.environ.get("WINDY_API_KEY")
+    if not key:
+        return {}
+    out = {}
+    for model in cfg["models"]:
+        d = http_json("POST", "https://api.windy.com/api/point-forecast/v2", json={
+            "lat": site["lat"], "lon": site["lon"], "model": model, "key": key,
+            "parameters": ["lclouds", "mclouds", "hclouds"], "levels": ["surface"]})
+        s = {}
+        for i, ms in enumerate(d["ts"]):
+            t = datetime.fromtimestamp(ms / 1000, TZ).replace(minute=0, second=0, microsecond=0)
+            v = eff_cloud(None, d["lclouds-surface"][i], d["mclouds-surface"][i], d["hclouds-surface"][i],
+                          site["low_cloud_weight"])
+            fill(s, t - timedelta(hours=1), t + timedelta(hours=2), v)  # 3 小時一格
+        out[f"Windy-{model.upper()}"] = s
+    return {"Windy": out} if out else {}
+
+
+SOURCES = {"open_meteo": src_open_meteo, "seven_timer": src_seven_timer, "cwa": src_cwa, "windy": src_windy}
+
+# ---------------------------------------------------------------- 評估
+
+
+def dark_nights(site, now, horizon_h):
+    """找出未來 horizon_h 小時內的天文暗夜（太陽仰角 < -18°），依「傍晚日期」分成一晚一晚。"""
+    nights = {}
+    t = now.replace(minute=0, second=0, microsecond=0)
+    end = now + timedelta(hours=horizon_h)
+    while t < end:
+        mid = t + timedelta(minutes=30)
+        if mid > now:
+            sun_alt, moon_alt, illum = sky_at(mid, site["lat"], site["lon"])
+            if sun_alt < -18:
+                label = (mid - timedelta(hours=12)).date()
+                nights.setdefault(label, []).append({"t": t, "moon_up": moon_alt > -0.5, "illum": illum})
+        t += HOUR
+    return nights
+
+
+def evaluate(site, nights, groups, conf):
+    results = []
+    for label, hrs in sorted(nights.items()):
+        if len(hrs) < 2:
+            continue
+        need = min(conf["min_clear_hours"], len(hrs))
+        gres = {}
+        for gname, series in groups.items():
+            per = {}
+            for sname, s in series.items():
+                vals = [s[h["t"]] for h in hrs if h["t"] in s]
+                if len(vals) < 0.6 * len(hrs):
+                    continue
+                clear_h = sum(v <= conf["clear_cloud_pct"] for v in vals)
+                per[sname] = {"mean": sum(vals) / len(vals), "clear_h": clear_h, "ok": clear_h >= need}
+            if per:
+                gres[gname] = per
+        # 群組分數：群組內「判定晴朗」的序列比例；再對各群組取平均，避免模型多的來源灌票
+        gscore = {g: sum(p["ok"] for p in per.values()) / len(per) for g, per in gres.items()}
+        score = sum(gscore.values()) / len(gscore) if gscore else 0
+        moonless = [h for h in hrs if not h["moon_up"]]
+        results.append({
+            "label": label, "hours": hrs, "groups": gres, "gscore": gscore, "score": score,
+            "n_groups": len(gscore), "moonless": len(moonless),
+            "illum": sum(h["illum"] for h in hrs) / len(hrs),
+            "pass": len(gscore) >= conf["min_sources"] and score >= conf["min_vote_ratio"],
+        })
+    return results
+
+
+def moon_text(r):
+    il = round(r["illum"] * 100)
+    if r["moonless"] >= len(r["hours"]):
+        return f"月亮全夜在地平線下（月相照明約 {il}%）"
+    return f"無月光 {r['moonless']} 小時／暗夜 {len(r['hours'])} 小時（月相照明約 {il}%）"
+
+
+def build_message(site, r):
+    h0, h1 = r["hours"][0]["t"], r["hours"][-1]["t"] + HOUR
+    lines = [f"{r['label']:%m/%d} 夜 天文暗夜 {h0:%H:%M}–{h1:%H:%M}（{len(r['hours'])} 小時）",
+             f"各來源一致度 {round(r['score'] * 100)}%（{r['n_groups']} 個來源）", moon_text(r), ""]
+    for g, per in r["groups"].items():
+        lines.append(" ".join(f"{n} {round(p['mean'])}%{'✓' if p['ok'] else '✗'}" for n, p in per.items()))
+    lines.append("")
+    lines.append(f"（雲量為暗夜平均；✓ = 至少 {CONF['min_clear_hours']} 小時雲量 ≤ {CONF['clear_cloud_pct']}%）")
+    if r.get("live"):
+        lines.append("")
+        lines.append("即時影像：")
+        lines.extend(r["live"])
+    return "\n".join(lines)
+
+
+def live_checks(site, conf, now):
+    """跑即時檢查，回傳 (veto 原因或 None, 要附在通知裡的說明行 list, 給儀表板用的 details)。"""
+    lc = conf.get("live", {})
+    notes, veto = [], None
+    details = {"sat": None, "obs": [], "cams": []}
+    if lc.get("satellite"):
+        try:
+            ta = live.air_temp(site)
+            s = live.satellite_check(site, ta, cold_margin=site.get("sat_cold_margin", lc.get("cold_margin", 6.0)))
+        except Exception as e:  # noqa: BLE001
+            s = {"ok": False, "why": str(e)}
+        details["sat"] = s
+        if not s["ok"]:
+            print(f"  [衛星] 無法判斷：{s['why']}")
+        else:
+            desc = (f"衛星 {s['time']:%H:%M}（{s['age_min']} 分鐘前）：周圍約 10 公里 {round(s['frac'] * 100)}% 的範圍"
+                    f"有比氣溫（{s['air']:.0f}°C）冷 {lc.get('cold_margin', 6):.0f}°C 以上的雲頂，最冷 {s['min_bt']:.0f}°C")
+            print(f"  [衛星] {desc}")
+            if s["cloudy"]:
+                veto = "衛星顯示目前有中高雲"
+            else:
+                notes.append(f"衛星 {s['time']:%H:%M}：目前未見中高雲（看不到貼地低雲，只供參考）")
+    if lc.get("obs") and site.get("obs"):
+        try:
+            details["obs"] = live.obs_check(site, site["obs"])
+            for o in details["obs"]:
+                if not o["ok"]:
+                    print(f"  [氣象署測站] {o['why']}")
+                    continue
+                print(f"  [氣象署測站] {o['text']}")
+                notes.append(f"氣象署 {o['text']}")
+                if o["bad"]:
+                    veto = veto or f"氣象署測站目前回報「{o['weather']}」"
+        except Exception as e:  # noqa: BLE001
+            details["obs"] = [{"ok": False, "why": str(e)}]
+            print(f"  [氣象署測站] 失敗：{e}")
+    dark = sky_at(now, site["lat"], site["lon"])[0] < -12  # 太陽低於 -12°（航海曙暮光結束）才算夠黑
+    for cam in site.get("webcams", []):
+        try:
+            w = live.webcam_check(cam, dark=dark)
+        except Exception as e:  # noqa: BLE001
+            print(f"  [攝影機 {cam.get('label')}] 失敗：{e}")
+            details["cams"].append({"cam": cam, "res": {"ok": False, "why": str(e)}})
+            continue
+        details["cams"].append({"cam": cam, "res": w})
+        if w is None:
+            continue
+        if not w["ok"]:
+            print(f"  [攝影機 {cam.get('label')}] {w['why']}")
+            continue
+        tag = f"{w['label']}攝影機" + (f"（代用影像，非{site['name']}本地）" if w["proxy"] else "")
+        pct = f" {w['cloud_pct']}%" if w.get("cloud_pct") is not None else ""
+        print(f"  [攝影機] {tag}：{w['state']}{pct} {w.get('note', '')}")
+        notes.append(f"{tag}：{w['state']}，{w.get('note', '')}")
+        if w["state"] in ("overcast", "fog") or (w.get("cloud_pct") or 0) >= 70:
+            veto = veto or f"{w['label']}攝影機顯示滿天雲或霧"
+    return veto, notes, details
+
+
+# ---------------------------------------------------------------- 推播與記錄
+
+
+def ntfy_send(server, topic, title, message, priority=3, tags=("stars",)):
+    # 用 JSON 發佈，標題和內文才能放中文
+    r = requests.post(server, json={"topic": topic, "title": title, "message": message,
+                                    "priority": priority, "tags": list(tags)}, timeout=30)
+    r.raise_for_status()
+
+
+def load_state(path):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def save_state(path, state):
+    Path(path).write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def main():
+    global CONF
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default=str(HERE / "config.json"))
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--test-notify", action="store_true")
+    ap.add_argument("--dashboard", nargs="?", const=str(HERE / "dashboard"), metavar="DIR",
+                    help="額外產生儀表板網頁（預設輸出到 alerts/dashboard/）")
+    args = ap.parse_args()
+
+    env_file = HERE / ".env"  # 本機用：放 NTFY_TOPIC=... 等，已加入 .gitignore；已有的環境變數優先
+    if env_file.exists():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip())
+
+    CONF = conf = json.loads(Path(args.config).read_text(encoding="utf-8"))
+    topic = os.environ.get("NTFY_TOPIC", "").strip()
+
+    if args.test_notify:
+        if not topic:
+            sys.exit("請先設定環境變數 NTFY_TOPIC")
+        ntfy_send(conf["ntfy_server"], topic, "星空通知測試", "收到這則表示通知設定成功 ✨")
+        print("已送出測試通知")
+        return
+
+    now = datetime.now(TZ)
+    state_path = os.environ.get("STATE_FILE") or str(HERE / "state.json")
+    state = load_state(state_path)
+    sent = 0
+    pending = []
+    report = []  # 給儀表板用：每個地點的完整結果
+
+    for site in conf["sites"]:
+        print(f"== {site['name']} ==")
+        groups = {}
+        for sname, scfg in conf["sources"].items():
+            if not scfg.get("enabled"):
+                continue
+            try:
+                got = SOURCES[sname](site, scfg)
+            except Exception as e:  # noqa: BLE001
+                print(f"  [警告] {sname} 失敗：{e}")
+                continue
+            if not got:
+                print(f"  [略過] {sname}（沒有資料或沒設 API key）")
+            groups.update(got)
+
+        nights = dark_nights(site, now, conf["horizon_hours"])
+        live_cache = live_checks(site, conf, now) if args.dashboard else None  # 儀表板要顯示每個地點的現況
+        results = evaluate(site, nights, groups, conf)
+        if args.dashboard:
+            dark_set = {h["t"] for hrs in nights.values() for h in hrs}
+            t0, timeline = now.replace(minute=0, second=0, microsecond=0), []
+            for k in range(conf["horizon_hours"]):
+                t = t0 + k * HOUR
+                vals = [s[t] for g in groups.values() for s in g.values() if t in s]
+                timeline.append({"t": t, "cloud": sum(vals) / len(vals) if vals else None, "dark": t in dark_set})
+            report.append({"site": site, "nights": results, "timeline": timeline,
+                           "live": live_cache[2] if live_cache else None})
+        for r in results:
+            tag = "晴朗" if r["pass"] else "不適合"
+            if not r["pass"] and args.dashboard:
+                r["veto"] = None
+            print(f"  {r['label']:%m/%d} 夜：{tag}  一致度 {round(r['score'] * 100)}%  {moon_text(r)}")
+            for g, per in r["groups"].items():
+                print("     " + " ".join(f"{n}:{round(p['mean'])}%{'✓' if p['ok'] else '✗'}" for n, p in per.items()))
+            key = f"{site['name']}|{r['label']}"
+            if not r["pass"]:
+                continue
+            # 即時影像只對「快到或正在進行」的夜晚有意義；更遠的夜晚雲況還會變，不用現況否決
+            if r["hours"][0]["t"] - now <= timedelta(hours=conf.get("live", {}).get("veto_within_hours", 6)):
+                if live_cache is None:
+                    live_cache = live_checks(site, conf, now)
+                veto, notes, _ = live_cache
+                r["live"] = notes
+                r["veto"] = veto
+                if veto:
+                    print(f"  → 預報晴朗，但{veto}，這次不推播（下次執行會再檢查）")
+                    continue
+            if args.force or key not in state:
+                pending.append((site, r, key))
+
+    if pending and not args.dry_run:
+        if not topic:
+            sys.exit("找到晴朗的夜晚，但沒有設定環境變數 NTFY_TOPIC")
+        # 同一次執行的結果合併成一則通知，避免一次跳出一堆
+        if len(pending) == 1:
+            site, r, _ = pending[0]
+            title = f"🌌 {site['name']} {r['label']:%m/%d} 夜預報晴朗"
+            body = build_message(site, r)
+        else:
+            title = f"🌌 {len(pending)} 個晴朗夜晚：" + "、".join(dict.fromkeys(s["name"] for s, _, _ in pending))
+            body = "\n\n".join(f"■ {s['name']}\n{build_message(s, r)}" for s, r, _ in pending)
+        best = any(r["moonless"] >= 4 and r["score"] >= 0.8 for _, r, _ in pending)
+        ntfy_send(conf["ntfy_server"], topic, title, body, 4 if best else 3,
+                  ("stars", "milky_way") if best else ("stars",))
+        for _, _, key in pending:
+            state[key] = now.isoformat(timespec="minutes")
+        sent = len(pending)
+        print(f"→ 已推播 1 則通知（涵蓋 {sent} 個晴朗夜晚）")
+    elif pending:
+        print(f"（dry-run）有 {len(pending)} 個晴朗夜晚會推播")
+
+    if args.dashboard:
+        import dashboard
+        dashboard.render(report, conf, now, Path(args.dashboard))
+
+    if not args.dry_run:
+        cutoff = (now - timedelta(days=5)).isoformat()
+        state = {k: v for k, v in state.items() if v >= cutoff}
+        save_state(state_path, state)
+    print(f"完成：推播 {sent} 則")
+
+
+if __name__ == "__main__":
+    main()

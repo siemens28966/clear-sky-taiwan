@@ -1,0 +1,38 @@
+{
+  "_說明": "sites 的座標只要在幾公里內就夠（天氣模型格點本來就是 9–25 公里）。low_cloud_weight：低雲（約海拔 2 公里以下）對該地點的影響，高山站設 0（雲海在腳下反而是好事），平地設 1。",
+  "ntfy_server": "https://ntfy.sh",
+  "min_clear_hours": 3,
+  "clear_cloud_pct": 30,
+  "min_vote_ratio": 0.6,
+  "min_sources": 2,
+  "horizon_hours": 40,
+  "live": {
+    "_說明": "即時檢查只用來否決預報：衛星（Himawari-9 紅外線，免 key）、氣象署即時測站（obs，免 key）、攝影機（method=stars 本機數星星免 key；否則需 ANTHROPIC_API_KEY）。只套用在 veto_within_hours 小時內開始的夜晚。",
+    "satellite": true,
+    "obs": true,
+    "cold_margin": 6,
+    "veto_within_hours": 6
+  },
+  "dashboard": { "hotlink_cams": true, "_說明": "true = 網頁直接嵌入攝影機原始來源（不轉存別人的影像，適合公開）；false = 存成圖檔放在 img/，只適合自己用" },
+  "sites": [
+    { "name": "鳶峰",       "lat": 24.1180, "lon": 121.2810, "elev": 2750, "low_cloud_weight": 0.0, "obs": ["C0H990", "A0Z080"],
+      "webcams": [ { "label": "鳶峰全天域", "youtube": "WPyTRZKGgNk", "method": "stars",
+                     "circle": [640, 385, 230], "stars_clear": 100, "stars_overcast": 25 } ] },
+    { "name": "昆陽",       "lat": 24.1290, "lon": 121.2760, "elev": 3000, "low_cloud_weight": 0.0, "obs": ["C0H990", "A0Z080"] },
+    { "name": "大雪山",     "lat": 24.2517, "lon": 120.9392, "elev": 2100, "low_cloud_weight": 0.3, "obs": ["C0FB20"] },
+    { "name": "塔塔加",     "lat": 23.4875, "lon": 120.8895, "elev": 2610, "low_cloud_weight": 0.0, "obs": ["C0H9Z0"],
+      "webcams": [ { "label": "鹿林天文台全天域", "proxy": true, "method": "stars",
+                     "url": "https://www.lulin.ncu.edu.tw/static/weather/img/allsky.jpg", "max_age_min": 40,
+                     "circle": [1180, 840, 520], "stars_clear": 1000, "stars_overcast": 250 } ] },
+    { "name": "陽明山鞍部", "lat": 25.1829, "lon": 121.5297, "elev": 836,  "low_cloud_weight": 1.0, "obs": ["466910"],
+      "webcams": [ { "label": "二子坪", "proxy": true, "youtube": "d9KuXrPCWYU",
+                     "hint": "這是陽明山國家公園管理處的二子坪停車場監視器，夜間主要看燈光周圍有沒有霧氣、天空看得到星星或雲，地面潮濕不代表現在有雲。" } ] }
+  ],
+  "sources": {
+    "open_meteo": { "enabled": true, "models": ["ecmwf_ifs025", "gfs_seamless", "icon_seamless", "jma_seamless"] },
+    "seven_timer": { "enabled": true },
+    "cwa":   { "enabled": true, "dataset": "F-D0047-089", "_說明": "需要環境變數 CWA_API_KEY（免費申請）；沒設就自動略過",
+               "townships": { "鳶峰": "仁愛鄉", "昆陽": "仁愛鄉", "大雪山": "和平區", "塔塔加": "信義鄉", "陽明山鞍部": "北投區" } },
+    "windy": { "enabled": true, "models": ["gfs"], "_說明": "需要環境變數 WINDY_API_KEY（Point Forecast API）；沒設就自動略過" }
+  }
+}

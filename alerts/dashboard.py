@@ -1,0 +1,251 @@
+"""產生儀表板網頁（單一 index.html + img/ 資料夾，開啟就能看，不需要伺服器；放上 GitHub Pages 也行）。
+
+每個地點一張卡片：今晚判定、各預報來源雲量、逐時雲量圖、氣象署測站觀測、衛星雲圖裁切、攝影機畫面。
+由 watch.py --dashboard 呼叫。
+"""
+import io
+from datetime import timedelta
+from html import escape as h
+from pathlib import Path
+
+import live
+
+GOOD, WARN, BAD, MUTE = "#3ecf8e", "#f5a524", "#ef6461", "#8b93a7"
+
+
+def _moon_text(r):
+    il = round(r["illum"] * 100)
+    if r["moonless"] >= len(r["hours"]):
+        return f"月亮全夜在地平線下（月相照明 {il}%）"
+    return f"無月光 {r['moonless']} 小時／暗夜 {len(r['hours'])} 小時（月相照明 {il}%）"
+
+
+def _verdict(entry):
+    nights = entry["nights"]
+    if not nights:
+        return "無資料", MUTE, "預報來源都沒有回應，或目前沒有可評估的暗夜", None
+    n = nights[0]
+    if n["pass"] and not n.get("veto"):
+        return "適合拍攝", GOOD, "預報晴朗，即時資料沒有反對", n
+    if n["pass"]:
+        return "預報晴朗，但即時資料不支持", WARN, n["veto"], n
+    return "預報不適合", BAD, "多數預報來源判定雲量偏多", n
+
+
+def _timeline_svg(timeline):
+    pts = [p for p in timeline if p["cloud"] is not None]
+    if not pts:
+        return ""
+    w, hgt, bw = 4, 70, 4
+    W = len(timeline) * w
+    out = [f'<svg viewBox="0 0 {W} {hgt + 16}" class="chart" preserveAspectRatio="none" role="img" '
+           f'aria-label="未來逐時平均雲量，深色為天文暗夜">']
+    for i, p in enumerate(timeline):
+        if p["dark"]:
+            out.append(f'<rect x="{i * w}" y="0" width="{w}" height="{hgt}" fill="#1c2540"/>')
+    for i, p in enumerate(timeline):
+        if p["cloud"] is None:
+            continue
+        ch = max(1.0, p["cloud"] / 100 * hgt)
+        col = (GOOD if p["cloud"] <= 30 else WARN if p["cloud"] <= 60 else BAD) if p["dark"] else "#4b5368"
+        out.append(f'<rect x="{i * w + 0.4}" y="{hgt - ch:.1f}" width="{bw - 0.8}" height="{ch:.1f}" fill="{col}"/>')
+    for i, p in enumerate(timeline):
+        if p["t"].hour in (0, 12):
+            out.append(f'<line x1="{i * w}" y1="0" x2="{i * w}" y2="{hgt + 2}" stroke="#2c3550" stroke-width="0.4"/>'
+                       f'<text x="{i * w + 1}" y="{hgt + 11}" font-size="7" fill="#8b93a7">'
+                       f'{p["t"]:%m/%d} {"0時" if p["t"].hour == 0 else "中午"}</text>')
+    out.append("</svg>")
+    return "".join(out)
+
+
+def _pills(r):
+    out = []
+    for g, per in r["groups"].items():
+        for name, p in per.items():
+            cls = "ok" if p["ok"] else "no"
+            out.append(f'<span class="pill {cls}" title="{h(g)}">{h(name)} {round(p["mean"])}%</span>')
+    return "".join(out)
+
+
+def _sat_block(sat, idx, outdir, site):
+    if not sat:
+        return ""
+    if not sat.get("ok"):
+        return f'<div class="live-row"><b>衛星</b><span class="muted">無法取得：{h(sat.get("why", ""))}</span></div>'
+    from PIL import ImageDraw
+    im, cx, cy, half = sat["tile"], sat["cx"], sat["cy"], 40
+    box = (max(0, cx - half), max(0, cy - half), min(688, cx + half), min(688, cy + half))
+    crop = im.convert("RGB").crop(box).resize(((box[2] - box[0]) * 4, (box[3] - box[1]) * 4))
+    d = ImageDraw.Draw(crop)
+    mx, my = (cx - box[0]) * 4, (cy - box[1]) * 4
+    d.ellipse([mx - 10, my - 10, mx + 10, my + 10], outline=(255, 255, 255), width=2)
+    d.line([mx - 18, my, mx - 10, my], fill=(255, 255, 255), width=2)
+    d.line([mx + 10, my, mx + 18, my], fill=(255, 255, 255), width=2)
+    d.line([mx, my - 18, mx, my - 10], fill=(255, 255, 255), width=2)
+    d.line([mx, my + 10, mx, my + 18], fill=(255, 255, 255), width=2)
+    name = f"sat_{idx}.png"
+    crop.save(outdir / "img" / name)
+    state = ('<span class="badge" style="background:%s">有中高雲</span>' % BAD) if sat["cloudy"] \
+        else ('<span class="badge" style="background:%s">未見中高雲</span>' % GOOD)
+    txt = (f'{sat["time"]:%H:%M}（{sat["age_min"]} 分鐘前），周圍約 10 公里 {round(sat["frac"] * 100)}% 的範圍有比氣溫'
+           f'（{sat["air"]:.0f}°C）冷很多的雲頂，最冷 {sat["min_bt"]:.0f}°C。')
+    return (f'<div class="live-row"><div class="sat"><img src="img/{name}" alt="{h(site["name"])} 衛星雲圖裁切" '
+            f'width="240" loading="lazy"></div><div><b>衛星</b> {state}<br><span class="muted">{h(txt)}'
+            f'<br>Himawari-9 紅外線，約 {2 * half * 2} 公里見方；灰階越亮雲頂越冷，彩色是非常冷的高雲。'
+            f'看不到貼地低雲。</span></div></div>')
+
+
+def _obs_block(obs):
+    if not obs:
+        return ""
+    rows = []
+    for o in obs:
+        if not o.get("ok"):
+            rows.append(f'<li class="muted">{h(o.get("why", ""))}</li>')
+        else:
+            c = BAD if o["bad"] else GOOD
+            rows.append(f'<li><span class="dot" style="background:{c}"></span>{h(o["text"])}</li>')
+    return f'<div class="live-row"><b>氣象署測站</b></div><ul class="obs">{"".join(rows)}</ul>'
+
+
+def _cam_block(cams, idx, outdir, site, now, hotlink=True):
+    out = []
+    for j, c in enumerate(cams):
+        cam, res = c["cam"], c["res"]
+        url = live.cam_url(cam)
+        src = (f'https://www.youtube.com/watch?v={cam["youtube"]}' if cam.get("youtube") else url) or ""
+        proxy = "（代用影像，非本地）" if cam.get("proxy") else ""
+        img_html = '<div class="muted">沒有網址</div>'
+        if url and hotlink:
+            # 公開網頁不轉存別人的影像：直接嵌入原始來源，瀏覽器每分鐘重新載入一次（見頁面底部的 script）
+            img_html = (f'<img class="live" src="{h(url)}" data-base="{h(url)}" alt="{h(cam["label"])}" '
+                        f'referrerpolicy="no-referrer" loading="lazy">')
+        elif url:
+            try:
+                from PIL import Image
+                im = Image.open(io.BytesIO(live._get(url, headers={"User-Agent": "Mozilla/5.0"}).content)).convert("RGB")
+                im.thumbnail((960, 960))
+                name = f"cam_{idx}_{j}.jpg"
+                im.save(outdir / "img" / name, quality=82)
+                img_html = f'<img src="img/{name}" alt="{h(cam["label"])}" loading="lazy">'
+            except Exception as e:  # noqa: BLE001
+                img_html = f'<div class="muted">抓不到畫面：{h(str(e))}</div>'
+        if res is None:
+            verdict = '<span class="muted">未判斷（沒有設定 API key；這台沒有本機判斷法）</span>'
+        elif not res.get("ok"):
+            verdict = f'<span class="muted">{h(res.get("why", ""))}</span>'
+        else:
+            col = {"clear": GOOD, "partly": WARN, "overcast": BAD, "fog": BAD}.get(res["state"], MUTE)
+            verdict = f'<span class="badge" style="background:{col}">{h(res["state"])}</span> {h(res.get("note", ""))}'
+        when = "即時畫面，每分鐘自動更新" if hotlink else f"擷取於 {now:%H:%M}"
+        out.append(f'<figure class="cam">{img_html}<figcaption><b>{h(cam["label"])}</b>{h(proxy)} · '
+                   f'{when} · <a href="{h(src)}" target="_blank" rel="noopener">開啟即時來源</a>'
+                   f'<br><span class="muted">判定（{now:%H:%M}）：</span>{verdict}</figcaption></figure>')
+    return f'<div class="cams">{"".join(out)}</div>' if out else ""
+
+
+CSS = """
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.55 system-ui,-apple-system,"Noto Sans TC","Microsoft JhengHei",sans-serif;background:#0b0f1a;color:#e6e9f2}
+header{padding:20px 20px 4px;max-width:1280px;margin:0 auto}
+h1{margin:0 0 4px;font-size:22px}
+.sub{color:#8b93a7;font-size:13px}
+main{max-width:1280px;margin:0 auto;padding:12px 20px 40px;display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px}
+@media(max-width:480px){main{grid-template-columns:1fr;padding:12px}}
+.card{background:#131a2b;border:1px solid #232c45;border-radius:14px;padding:16px;min-width:0}
+.card h2{margin:0;font-size:18px;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.elev{color:#8b93a7;font-size:12px;font-weight:400}
+.verdict{margin:8px 0 2px;padding:10px 12px;border-radius:10px;border-left:5px solid;background:#0f1525}
+.verdict b{font-size:16px}
+.verdict .why{display:block;color:#aab1c5;font-size:13px}
+.night{margin:12px 0 0;padding-top:10px;border-top:1px solid #232c45}
+.night .t{font-weight:600}
+.night .m{color:#8b93a7;font-size:13px}
+.pill{display:inline-block;margin:4px 4px 0 0;padding:1px 8px;border-radius:99px;font-size:12px;border:1px solid}
+.pill.ok{color:#3ecf8e;border-color:#245a45;background:#10241d}
+.pill.no{color:#ef6461;border-color:#5a2a2a;background:#241414}
+.badge{display:inline-block;padding:0 8px;border-radius:6px;font-size:12px;color:#0b0f1a;font-weight:600}
+.chart{width:100%;height:96px;display:block;margin-top:6px;border-radius:6px}
+.sec{margin:14px 0 4px;font-size:13px;color:#8b93a7;letter-spacing:.04em}
+.live-row{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start;margin:8px 0}
+.live-row>div:last-child{flex:1 1 200px;min-width:0}
+.live-row .sat img{border-radius:8px;display:block;max-width:100%;height:auto}
+.obs{margin:4px 0 0;padding:0;list-style:none;font-size:14px}
+.obs li{margin:3px 0}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px}
+.cams{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-top:8px}
+.cam{margin:0}
+.cam img{width:100%;border-radius:8px;display:block;background:#000}
+.cam figcaption{font-size:13px;color:#aab1c5;margin-top:4px}
+.muted{color:#8b93a7;font-size:13px}
+a{color:#7aa7ff}
+footer{max-width:1280px;margin:0 auto;padding:0 20px 40px;color:#8b93a7;font-size:12px}
+"""
+
+
+def render(report, conf, now, outdir):
+    outdir = Path(outdir)
+    (outdir / "img").mkdir(parents=True, exist_ok=True)
+    cards = []
+    for idx, e in enumerate(report):
+        site = e["site"]
+        label, color, why, _ = _verdict(e)
+        parts = [f'<h2>{h(site["name"])}<span class="elev">海拔約 {site.get("elev", "?")} m</span></h2>',
+                 f'<div class="verdict" style="border-color:{color}"><b style="color:{color}">{h(label)}</b>'
+                 f'<span class="why">{h(why)}</span></div>']
+        for r in e["nights"]:
+            h0, h1 = r["hours"][0]["t"], r["hours"][-1]["t"] + timedelta(hours=1)
+            tag = ""
+            if r["pass"] and r.get("veto"):
+                tag = f' <span class="badge" style="background:{WARN}">即時否決</span>'
+            elif r["pass"]:
+                tag = f' <span class="badge" style="background:{GOOD}">晴朗</span>'
+            parts.append(f'<div class="night"><span class="t">{r["label"]:%m/%d} 夜</span>{tag} '
+                         f'<span class="m">暗夜 {h0:%H:%M}–{h1:%H:%M}（{len(r["hours"])} 小時）· '
+                         f'各來源一致度 {round(r["score"] * 100)}%（{r["n_groups"]} 個來源）</span>'
+                         f'<div class="m">{h(_moon_text(r))}</div><div>{_pills(r)}</div></div>')
+        parts.append('<div class="sec">未來逐時平均雲量（深色底 = 天文暗夜；綠 ≤30%、橘 ≤60%、紅 &gt;60%）</div>')
+        parts.append(_timeline_svg(e["timeline"]))
+        lv = e.get("live")
+        if lv:
+            parts.append('<div class="sec">現在的狀況（即時）</div>')
+            parts.append(_sat_block(lv["sat"], idx, outdir, site))
+            parts.append(_obs_block(lv["obs"]))
+            parts.append(_cam_block(lv["cams"], idx, outdir, site, now,
+                                    hotlink=conf.get("dashboard", {}).get("hotlink_cams", True)))
+        cards.append(f'<section class="card">{"".join(parts)}</section>')
+
+    # 只列這次真的有資料的來源（沒設 key 的 CWA／Windy 會自動略過，不列）
+    used = list(dict.fromkeys(g for e in report for r in e["nights"] for g in r["groups"]))
+    src_names = "、".join(used) if used else "無"
+    doc = f"""<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>星空天氣儀表板</title><style>{CSS}</style></head>
+<body><header><h1>星空天氣儀表板</h1>
+<div class="sub">更新於 {now:%Y-%m-%d %H:%M}（台灣時間）· 預報來源：{h(src_names)}</div></header>
+<main>{"".join(cards)}</main>
+<footer>預報是模型輸出，山區雲況本來就難預測；「即時」資料（衛星約 20–30 分鐘延遲、測站每 10–60 分鐘更新、
+攝影機畫面為擷取當下的一張）只用來否決預報，不能保證晴朗。標示「代用」的測站或影像不在拍攝地點本地。
+除了攝影機畫面（直接嵌入原始來源、每分鐘重新載入），其餘內容在每次排程執行時更新。<br>
+資料來源：Open-Meteo、7Timer!、中央氣象署開放資料、Himawari-9 衛星圖（RAMMB／CIRA SLIDER，JMA）、
+臺北天文館、國立中央大學鹿林天文台、陽明山國家公園管理處。本頁與上述單位無關。</footer>
+<script>
+setInterval(function () {{
+  document.querySelectorAll("img.live").forEach(function (im) {{
+    var b = im.dataset.base; im.src = b + (b.indexOf("?") < 0 ? "?" : "&") + "t=" + Date.now();
+  }});
+}}, 60000);
+function failed(im) {{
+  var d = document.createElement("div"); d.className = "muted";
+  d.textContent = "畫面暫時載入不了，請開啟即時來源"; im.replaceWith(d);
+}}
+document.querySelectorAll("img.live").forEach(function (im) {{
+  im.addEventListener("error", function () {{ failed(im); }}, {{once: true}});
+  if (im.complete && im.naturalWidth === 0) failed(im);
+}});
+</script>
+</body></html>"""
+    (outdir / "index.html").write_text(doc, encoding="utf-8")
+    print(f"儀表板已產生：{outdir / 'index.html'}")

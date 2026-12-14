@@ -1,0 +1,263 @@
+"""即時影像檢查（第二階段）：衛星雲圖與現場攝影機。
+
+這些檢查看的是「現在」的天空，用來確認或否決預報，不用來預測。
+- 衛星：Himawari-9 第 13 頻道（10.4µm 紅外線），RAMMB SLIDER 圖塊，免費免 key。
+        雲頂比地面冷很多 = 中高雲。看不到貼地的低雲或霧（對高山站反而是好事）。
+- 攝影機：config 裡填圖片網址；有 ANTHROPIC_API_KEY 時用 Claude 看圖判斷雲量。
+"""
+import base64
+import io
+import json
+import math
+import os
+from datetime import datetime, timedelta, timezone
+
+import requests
+
+SLIDER = "https://slider.cira.colostate.edu"
+TILE = 688
+ZOOM = 3  # 第 13 頻道原生解析度 2 公里，zoom 3 就是原生
+
+
+def _get(url, **kw):
+    r = requests.get(url, timeout=30, **kw)
+    r.raise_for_status()
+    return r
+
+
+def himawari_pixel(lat, lon, zoom=ZOOM):
+    """經緯度 → Himawari 全圓盤圖在該 zoom 的像素座標（SLIDER 設定檔的投影參數）。"""
+    lon0, alt = 140.69, 42171.7
+    rp, re = 6356.7523, 6378.137
+    phi = math.atan((rp ** 2 / re ** 2) * math.tan(math.radians(lat)))
+    rl = rp / math.sqrt(1 - (1 - rp ** 2 / re ** 2) * math.cos(phi) ** 2)
+    d = math.radians(lon - lon0)
+    r1 = alt - rl * math.cos(phi) * math.cos(d)
+    r2 = -rl * math.cos(phi) * math.sin(d)
+    r3 = rl * math.sin(phi)
+    sn = math.sqrt(r1 * r1 + r2 * r2 + r3 * r3)
+    x, y = math.atan(-r2 / r1), math.asin(r3 / sn)
+    px5 = (x + 0.15186500549316406) / 1.4e-5
+    py5 = (0.15186500549316406 - y) / 1.4e-5
+    f = 2 ** (zoom - 5)
+    return px5 * f, py5 * f
+
+
+def index_to_celsius(v):
+    """SLIDER 第 13 頻道圖塊的調色盤索引 → 亮度溫度（°C）。
+    由官方色條反推：暖端每格 0.5°C（索引 114.8 = 0°C），-30°C 以下改成彩色、每格 1°C。
+    用東海／南海晴空海面（索引約 67）驗證 ≈ 24°C，與實際海溫相符。"""
+    return (114.8 - v) / 2 if v <= 174.7 else -30 - (v - 174.7)
+
+
+def satellite_check(site, air_temp_c, now_utc=None, box=2, cold_margin=8.0):
+    """回傳 {'ok', 'cloudy', 'frac', 'min_bt', 'air', 'age_min', 'time'}；失敗時 ok=False。
+    cloudy：地點周圍 (2*box+1)² 個像素（約 10 公里見方）裡，亮度溫度低於氣溫 cold_margin 度以上的
+    比例 ≥ 40%。亮度溫度比地面氣溫冷很多，代表雲頂遠高於地點。"""
+    from PIL import Image
+    now_utc = now_utc or datetime.now(timezone.utc)
+    times = _get(f"{SLIDER}/data/json/himawari/full_disk/band_13/latest_times.json").json()["timestamps_int"]
+    px, py = himawari_pixel(site["lat"], site["lon"])
+    row, col = int(py // TILE), int(px // TILE)
+    last_err = None
+    for ts in times[:4]:  # 最新一張可能還沒上傳完，往前試幾張
+        ts = str(ts)
+        t = datetime.strptime(ts, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+        url = (f"{SLIDER}/data/imagery/{ts[:4]}/{ts[4:6]}/{ts[6:8]}/himawari---full_disk/band_13/{ts}/"
+               f"{ZOOM:02d}/{row:03d}_{col:03d}.png")
+        try:
+            im = Image.open(io.BytesIO(_get(url).content))
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            continue
+        age = (now_utc - t).total_seconds() / 60
+        if age > 120:
+            return {"ok": False, "why": f"最新衛星圖已是 {round(age)} 分鐘前"}
+        cx, cy = int(px - col * TILE), int(py - row * TILE)
+        temps = [index_to_celsius(im.getpixel((x, y)))
+                 for y in range(max(0, cy - box), min(TILE, cy + box + 1))
+                 for x in range(max(0, cx - box), min(TILE, cx + box + 1))]
+        cold = [bt for bt in temps if bt < air_temp_c - cold_margin]
+        frac = len(cold) / len(temps)
+        return {"ok": True, "cloudy": frac >= 0.4, "frac": frac, "min_bt": min(temps),
+                "median_bt": sorted(temps)[len(temps) // 2], "air": air_temp_c, "age_min": round(age),
+                "time": t.astimezone(timezone(timedelta(hours=8))),
+                "tile": im, "cx": cx, "cy": cy}  # 圖塊本身留給儀表板裁切顯示
+    return {"ok": False, "why": f"抓不到衛星圖塊：{last_err}"}
+
+
+def air_temp(site):
+    """目前氣溫（Open-Meteo，依地點海拔修正）。"""
+    last = None
+    for _ in range(3):
+        try:
+            d = _get("https://api.open-meteo.com/v1/forecast", params={
+                "latitude": site["lat"], "longitude": site["lon"], "current": "temperature_2m",
+                "elevation": site.get("elev"), "timezone": "Asia/Taipei"}).json()
+            return d["current"]["temperature_2m"]
+        except Exception as e:  # noqa: BLE001
+            last = e
+    raise last
+
+
+# ---------------------------------------------------------------- 氣象署即時地面觀測（免 key）
+# 氣象署網站會擋程式，但開放資料的檔案放在 S3 上，不需要授權碼。
+# 山區測站的「天氣現象」（晴／多雲／陰／陰有雨／陰有靄…）就是現場即時狀況，離拍攝地點很近。
+
+CWA_OBS_FILES = ("O-A0003-001", "O-A0001-001")  # 署屬有人站＋自動站（10 分鐘）、自動站（1 小時）
+CWA_BAD_WEATHER = ("雨", "靄", "霧", "雪", "雷", "雹", "陰")
+_obs_cache = None
+
+
+def _km(lat1, lon1, lat2, lon2):
+    p = math.pi / 180
+    x = math.sin((lat2 - lat1) * p / 2) ** 2 + math.cos(lat1 * p) * math.cos(lat2 * p) * math.sin((lon2 - lon1) * p / 2) ** 2
+    return 12742 * math.asin(math.sqrt(x))
+
+
+def cwa_stations():
+    """下載一次，回傳 {站號: 最新一筆觀測}。同一站在兩個檔案都有時，取觀測時間較新、且天氣現象有效的。"""
+    global _obs_cache
+    if _obs_cache is not None:
+        return _obs_cache
+    out = {}
+    for f in CWA_OBS_FILES:
+        try:
+            r = _get(f"https://cwaopendata.s3.ap-northeast-1.amazonaws.com/Observation/{f}.json")
+            stations = json.loads(r.content.decode("utf-8-sig"))["cwaopendata"]["dataset"]["Station"]
+        except Exception:  # noqa: BLE001 — 其中一個檔案失敗不影響另一個
+            continue
+        for s in stations:
+            w = s["WeatherElement"]
+            if w.get("Weather") in (None, "", "-99"):
+                continue
+            c = next(x for x in s["GeoInfo"]["Coordinates"] if x["CoordinateName"] == "WGS84")
+            rec = {"id": s["StationId"], "name": s["StationName"], "time": datetime.fromisoformat(s["ObsTime"]["DateTime"]),
+                   "weather": w["Weather"], "rh": w.get("RelativeHumidity"), "alt": float(s["GeoInfo"]["StationAltitude"]),
+                   "lat": float(c["StationLatitude"]), "lon": float(c["StationLongitude"])}
+            if rec["id"] not in out or rec["time"] > out[rec["id"]]["time"]:
+                out[rec["id"]] = rec
+    _obs_cache = out
+    return out
+
+
+def obs_check(site, station_ids, now_utc=None, max_age_min=120):
+    """回傳 [{'ok', 'bad', 'text'}...]，每個測站一筆。bad：天氣現象含雨／靄／霧／雪／雷／陰。"""
+    now_utc = now_utc or datetime.now(timezone.utc)
+    stations = cwa_stations()
+    res = []
+    for sid in station_ids:
+        s = stations.get(sid)
+        if not s:
+            res.append({"ok": False, "why": f"氣象署資料裡找不到測站 {sid}（或目前沒有天氣現象）"})
+            continue
+        age = (now_utc - s["time"]).total_seconds() / 60
+        if age > max_age_min:
+            res.append({"ok": False, "why": f"{s['name']}站資料已是 {round(age)} 分鐘前"})
+            continue
+        dist = _km(site["lat"], site["lon"], s["lat"], s["lon"])
+        where = f"{s['name']}站" + (f"（代用測站：距{dist:.0f}公里、海拔{s['alt']:.0f}m）" if dist >= 1.5 else "")
+        rh = f"，濕度 {s['rh']}%" if s.get("rh") not in (None, "-99") else ""
+        res.append({"ok": True, "bad": any(k in s["weather"] for k in CWA_BAD_WEATHER), "weather": s["weather"],
+                    "text": f"{where} {s['time']:%H:%M}：{s['weather']}{rh}"})
+    return res
+
+
+# ---------------------------------------------------------------- 攝影機（需 ANTHROPIC_API_KEY）
+
+PROMPT = ("這是一個戶外天空／山景的即時攝影機畫面，我要判斷今晚能不能拍星空。請只回傳 JSON，不要其他文字："
+          '{"state": "clear|partly|overcast|fog|dark|unusable", "cloud_pct": 0-100 或 null, "note": "一句話"}。'
+          "clear=幾乎無雲、partly=部分雲、overcast=滿天雲、fog=霧或低雲罩住視野、"
+          "dark=夜間太暗看不出、unusable=鏡頭被遮擋或畫面不是天空。")
+
+
+def count_stars(im, circle=(640, 385, 230), thr=18, min_peak=60):
+    """數全天域相機畫面裡的星星（純本機影像處理，不需 API）。
+    做法：每個像素減掉周圍的模糊背景，找比背景亮 thr 以上的局部最亮點。
+    circle=(中心x, 中心y, 半徑)：只數這個圓裡面，避開邊緣的樹木與遮蔽物。"""
+    import numpy as np
+    from PIL import ImageFilter
+    g = im.convert("L")
+    a = np.asarray(g, dtype=np.int16)
+    res = a - np.asarray(g.filter(ImageFilter.GaussianBlur(6)), dtype=np.int16)
+    mx = np.asarray(g.filter(ImageFilter.MaxFilter(5)), dtype=np.int16)
+    cx, cy, r = circle
+    yy, xx = np.ogrid[:a.shape[0], :a.shape[1]]
+    mask = (xx - cx) ** 2 + (yy - cy) ** 2 <= r * r
+    return int(((a == mx) & (res >= thr) & (a >= min_peak) & mask).sum())
+
+
+def cam_url(cam):
+    if cam.get("youtube"):  # YouTube 直播：直接抓它持續更新的即時縮圖（1280×720），不需要 yt-dlp
+        return f"https://i.ytimg.com/vi/{cam['youtube']}/maxresdefault_live.jpg"
+    return cam.get("url")
+
+
+def stars_check(cam, dark):
+    """method = "stars" 的相機：用星星數判斷。星星多 = 晴朗；星星消失 = 有雲。"""
+    from PIL import Image
+    if not dark:
+        return {"ok": True, "state": "dark", "cloud_pct": None, "note": "天還沒黑，星星法無法判斷",
+                "label": cam["label"], "proxy": bool(cam.get("proxy"))}
+    r = _get(cam_url(cam), headers={"User-Agent": "Mozilla/5.0"})
+    if cam.get("max_age_min") and r.headers.get("Last-Modified"):  # 影像沒在更新（相機當機）就不要用
+        from email.utils import parsedate_to_datetime
+        age = (datetime.now(timezone.utc) - parsedate_to_datetime(r.headers["Last-Modified"])).total_seconds() / 60
+        if age > cam["max_age_min"]:
+            return {"ok": False, "why": f"{cam['label']} 影像已 {round(age)} 分鐘沒更新"}
+    im = Image.open(io.BytesIO(r.content))
+    n = count_stars(im, tuple(cam.get("circle", (640, 385, 230))))
+    clear_n, over_n = cam.get("stars_clear", 100), cam.get("stars_overcast", 25)
+    state = "clear" if n >= clear_n else ("partly" if n >= over_n else "overcast")
+    return {"ok": True, "state": state, "stars": n, "cloud_pct": None,
+            "note": f"數到 {n} 顆星（≥{clear_n} 晴朗、<{over_n} 滿天雲）",
+            "label": cam["label"], "proxy": bool(cam.get("proxy"))}
+
+
+def webcam_check(cam, dark=True, model="claude-haiku-5-5"):
+    """cam: {'url' 或 'youtube':..., 'label':..., 'proxy': bool, 'method': 'stars'|省略}。
+    method=stars：本機數星星，不用 API。其他：需要 ANTHROPIC_API_KEY，用 Claude 看圖；沒 key 或沒網址就回 None。"""
+    if cam.get("method") == "stars":
+        return stars_check(cam, dark)
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    url = cam_url(cam)
+    if not key or not url:
+        return None
+    r = _get(url, headers={"User-Agent": "Mozilla/5.0"})
+    ctype = r.headers.get("content-type", "image/jpeg").split(";")[0]
+    if not ctype.startswith("image/"):
+        return {"ok": False, "why": f"{cam['label']} 回傳的不是圖片（{ctype}）"}
+    body = {"model": model, "max_tokens": 200, "messages": [{"role": "user", "content": [
+        {"type": "image", "source": {"type": "base64", "media_type": ctype,
+                                     "data": base64.b64encode(r.content).decode()}},
+        {"type": "text", "text": PROMPT + ("補充說明：" + cam["hint"] if cam.get("hint") else "")}]}]}
+    resp = requests.post("https://api.anthropic.com/v1/messages", timeout=60, json=body, headers={
+        "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+    resp.raise_for_status()
+    text = resp.json()["content"][0]["text"]
+    out = json.loads(text[text.index("{"):text.rindex("}") + 1])
+    out.update(ok=True, label=cam["label"], proxy=bool(cam.get("proxy")))
+    return out
+
+
+if __name__ == "__main__":
+    # 校正用：python alerts/live.py  → 對設定裡每台 method=stars 的相機數一次星星，並把當下畫面存到 alerts/snap/。
+    # 有雲的夜晚多跑幾次，看星星數掉到多少，再調整 config.json 的 stars_clear / stars_overcast。
+    import sys
+    from pathlib import Path
+    from PIL import Image
+    here = Path(__file__).resolve().parent
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    cfg = json.loads((here / "config.json").read_text(encoding="utf-8"))
+    (here / "snap").mkdir(exist_ok=True)
+    for site in cfg["sites"]:
+        for cam in site.get("webcams", []):
+            if cam.get("method") != "stars":
+                continue
+            data = _get(cam_url(cam), headers={"User-Agent": "Mozilla/5.0"}).content
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            path = here / "snap" / f"{site['name']}_{stamp}.jpg"
+            path.write_bytes(data)
+            n = count_stars(Image.open(io.BytesIO(data)), tuple(cam.get("circle", (640, 385, 230))))
+            print(f"{site['name']} {cam['label']}：{n} 顆星（畫面已存 {path.name}）")
