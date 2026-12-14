@@ -6,6 +6,7 @@
   "min_vote_ratio": 0.6,
   "min_sources": 2,
   "horizon_hours": 40,
+  "outlook_hours": 192,
   "live": {
     "_說明": "即時檢查只用來否決預報：衛星（Himawari-9 紅外線，免 key）、氣象署即時測站（obs，免 key）、攝影機（method=stars 本機數星星免 key；否則需 ANTHROPIC_API_KEY）。只套用在 veto_within_hours 小時內開始的夜晚。",
     "satellite": true,
@@ -29,7 +30,7 @@
                      "hint": "這是陽明山國家公園管理處的二子坪停車場監視器，夜間主要看燈光周圍有沒有霧氣、天空看得到星星或雲，地面潮濕不代表現在有雲。" } ] }
   ],
   "sources": {
-    "open_meteo": { "enabled": true, "models": ["ecmwf_ifs025", "gfs_seamless", "icon_seamless", "jma_seamless"] },
+    "open_meteo": { "enabled": true, "forecast_days": 9, "models": ["ecmwf_ifs025", "gfs_seamless", "icon_seamless", "jma_seamless"] },
     "seven_timer": { "enabled": true },
     "cwa":   { "enabled": true, "dataset": "F-D0047-089", "_說明": "需要環境變數 CWA_API_KEY（免費申請）；沒設就自動略過",
                "townships": { "鳶峰": "仁愛鄉", "昆陽": "仁愛鄉", "大雪山": "和平區", "塔塔加": "信義鄉", "陽明山鞍部": "北投區" } },

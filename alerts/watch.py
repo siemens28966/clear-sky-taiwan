@@ -110,10 +110,12 @@ def http_json(method, url, **kw):
 
 def eff_cloud(total, low, mid, high, low_w):
     """有效雲量：高山站的低雲在腳下（雲海），權重壓低；中高雲照算。"""
-    parts = [mid, high, low * low_w]
+    if low is None and low_w >= 0.5 and total is not None:
+        return total  # 低雲對這個地點很重要，但沒有低雲分層資料：用總雲量，不要低估
+    parts = [mid, high, None if low is None else low * low_w]
     parts = [p for p in parts if p is not None]
     if not parts:
-        return total
+        return total  # 沒有分層資料（較遠的預報常如此）就用總雲量；total 也是 None 時回傳 None，呼叫端會略過
     return max(parts)
 
 
@@ -130,13 +132,13 @@ MODEL_LABEL = {"ecmwf_ifs025": "ECMWF", "gfs_seamless": "GFS", "icon_seamless": 
 _OM_HOURLY = {}  # 站名 → Open-Meteo 逐時資料（prefetch_open_meteo 一次抓完所有地點）
 
 
-def prefetch_open_meteo(sites, models):
+def prefetch_open_meteo(sites, models, days=9):
     """所有地點合併成一次請求。GitHub Actions 的出口 IP 是共用的，免費 API 對單一 IP 有限額，
     每個地點各打一次很容易被限流或逾時。"""
     d = http_json("GET", "https://api.open-meteo.com/v1/forecast", params={
         "latitude": ",".join(str(s["lat"]) for s in sites), "longitude": ",".join(str(s["lon"]) for s in sites),
         "hourly": "cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high",
-        "models": ",".join(models), "timezone": "Asia/Taipei", "forecast_days": 3})
+        "models": ",".join(models), "timezone": "Asia/Taipei", "forecast_days": days})
     for site, one in zip(sites, d if isinstance(d, list) else [d]):
         _OM_HOURLY[site["name"]] = one["hourly"]
 
@@ -145,7 +147,7 @@ def src_open_meteo(site, cfg):
     models = cfg["models"]
     h = _OM_HOURLY.get(site["name"])
     if h is None:  # 沒預抓到（或預抓失敗）就單獨抓這個地點
-        prefetch_open_meteo([site], models)
+        prefetch_open_meteo([site], models, cfg.get("forecast_days", 9))
         h = _OM_HOURLY[site["name"]]
     times = [datetime.fromisoformat(t).replace(tzinfo=TZ) for t in h["time"]]
     out = {}
@@ -468,7 +470,7 @@ def main():
     om = conf["sources"].get("open_meteo", {})
     if om.get("enabled"):
         try:
-            prefetch_open_meteo(conf["sites"], om["models"])
+            prefetch_open_meteo(conf["sites"], om["models"], om.get("forecast_days", 9))
         except Exception as e:  # noqa: BLE001 — 失敗就讓各地點稍後各自再試
             print(f"[警告] Open-Meteo 批次請求失敗，改為逐站請求：{e}")
     if conf.get("live", {}).get("satellite"):
@@ -492,6 +494,12 @@ def main():
         nights = dark_nights(site, now, conf["horizon_hours"])
         live_cache = live_checks(site, conf, now) if args.dashboard else None  # 儀表板要顯示每個地點的現況
         results = evaluate(site, nights, groups, conf)
+        outlook = None
+        if args.dashboard:
+            # 未來一週總覽：第 4 天之後只剩 Open-Meteo 一個來源（7Timer 只預報 3 天），所以放寬成 1 個來源，
+            # 由儀表板標示每個夜晚有幾個來源、可靠度如何。通知仍然使用原本的標準（至少 2 個來源）。
+            outlook = evaluate(site, dark_nights(site, now, conf.get("outlook_hours", 192)), groups,
+                               dict(conf, min_sources=1))
         if args.dashboard:
             dark_set = {h["t"] for hrs in nights.values() for h in hrs}
             t0, timeline = now.replace(minute=0, second=0, microsecond=0), []
@@ -499,7 +507,7 @@ def main():
                 t = t0 + k * HOUR
                 vals = [s[t] for g in groups.values() for s in g.values() if t in s]
                 timeline.append({"t": t, "cloud": sum(vals) / len(vals) if vals else None, "dark": t in dark_set})
-            report.append({"site": site, "nights": results, "timeline": timeline,
+            report.append({"site": site, "nights": results, "outlook": outlook, "timeline": timeline,
                            "live": live_cache[2] if live_cache else None})
         for r in results:
             tag = "晴朗" if r["pass"] else "不適合"

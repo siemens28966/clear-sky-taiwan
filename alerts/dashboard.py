@@ -179,9 +179,110 @@ main{max-width:1280px;margin:0 auto;padding:12px 20px 40px;display:grid;grid-tem
 .cam img{width:100%;border-radius:8px;display:block;background:#000}
 .cam figcaption{font-size:13px;color:#aab1c5;margin-top:4px}
 .muted{color:#8b93a7;font-size:13px}
+.wide{grid-column:1/-1}
+.top h2{font-size:18px;margin:4px 0 10px}
+.sumhead{font-size:14px;font-weight:500;color:#8b93a7;margin-left:6px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+.tile{display:flex;flex-direction:column;gap:2px;background:#0f1525;border:1px solid;border-left-width:5px;border-radius:12px;padding:10px 12px;text-decoration:none;color:#e6e9f2}
+.tile .tn{font-size:15px;font-weight:600}
+.tile b{font-size:17px}
+.tile small{color:#aab1c5;font-size:12px;line-height:1.35}
+
+.scroll{overflow-x:auto;margin-top:8px}
+.outlook{border-collapse:separate;border-spacing:4px;width:100%}
+.outlook th{font-weight:500;font-size:12px;color:#8b93a7;text-align:center;line-height:1.3}
+.outlook th.site{text-align:left;color:#e6e9f2;font-size:14px;white-space:nowrap;padding-right:8px}
+.outlook td{text-align:center;border-radius:8px;padding:6px 4px;min-width:72px;white-space:nowrap;cursor:default}
+.outlook td b{font-size:14px}
+.outlook td small{display:block;color:#aab1c5;font-size:11px}
+.c-good{background:#10241d;color:#3ecf8e}
+.c-warn{background:#2a2110;color:#f5a524}
+.c-bad{background:#241414;color:#ef6461}
+.c-mute{background:#171d2f;color:#8b93a7}
+.far{opacity:.72}
+
 a{color:#7aa7ff}
 footer{max-width:1280px;margin:0 auto;padding:0 20px 40px;color:#8b93a7;font-size:12px}
 """
+
+
+WEEKDAY = "一二三四五六日"
+
+
+def _cell(r, veto):
+    series = [p for per in r["groups"].values() for p in per.values()]
+    cloud = sum(p["mean"] for p in series) / len(series) if series else None
+    ok = sum(p["ok"] for p in series)
+    if veto:
+        cls, txt = "warn", "即時否決"
+    elif r["pass"]:
+        cls, txt = "good", "晴朗"
+    elif r["score"] >= 0.3:
+        cls, txt = "warn", "不確定"
+    else:
+        cls, txt = "bad", "雲多"
+    tip = (f'{r["label"]:%m/%d} 夜：{txt}；{r["n_groups"]} 個來源、{len(series)} 個預報序列中 {ok} 個判定晴朗；'
+           f'{_moon_text(r)}' + (f'；{veto}' if veto else ""))
+    small = f'雲 {cloud:.0f}%' if cloud is not None else "雲 —"
+    return cls, txt, small + f'<br>月 {round(r["illum"] * 100)}%', tip, r["n_groups"]
+
+
+def _outlook_table(report):
+    labels = sorted({r["label"] for e in report for r in (e.get("outlook") or [])})[:8]
+    if not labels:
+        return ""
+    head = "".join(
+        f'<th class="{"far" if i >= 3 else ""}">{lb:%m/%d}<br>（{WEEKDAY[lb.weekday()]}）</th>' for i, lb in enumerate(labels))
+    rows = []
+    for e in report:
+        vetoes = {r["label"]: r.get("veto") for r in e["nights"]}
+        by = {r["label"]: r for r in (e.get("outlook") or [])}
+        tds = []
+        for i, lb in enumerate(labels):
+            r = by.get(lb)
+            far = " far" if i >= 3 else ""
+            if r is None or not r["groups"]:
+                tds.append(f'<td class="c-mute{far}">—<small>無資料</small></td>')
+                continue
+            cls, txt, small, tip, ng = _cell(r, vetoes.get(lb))
+            solo = "" if ng >= 2 else ' <span title="只有 1 個預報來源">¹</span>'
+            tds.append(f'<td class="c-{cls}{far}" title="{h(tip)}"><b>{txt}</b>{solo}<small>{small}</small></td>')
+        rows.append(f'<tr><th class="site">{h(e["site"]["name"])}</th>{"".join(tds)}</tr>')
+    return (f'<section class="card wide"><h2>未來一週夜間總覽</h2>'
+            f'<div class="muted">每格：判定、夜間平均雲量、月相照明。¹ = 只有 1 個預報來源（7Timer 只預報 3 天，第 4 天之後只剩 Open-Meteo 的模型）。'
+            f'<b>預報越遠越不準</b>：雲量大約 3–5 天後準確度明顯下降，淡色的格子（第 4 天起）只能當作「大概哪幾天有機會」，不要據此決定出遠門。'
+            f'游標移到格子上可看細節。</div>'
+            f'<div class="scroll"><table class="outlook"><thead><tr><th></th>{head}</tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table></div></section>')
+
+
+def _tonight(report, now):
+    """最上方的「今晚」總覽：每個地點一格，一眼看出今晚能不能拍。"""
+    tiles, label = [], None
+    for e in report:
+        v, color, why, n = _verdict(e)
+        if n is not None:
+            label = label or n["label"]
+        if n is None:
+            short, sub = "無資料", "預報來源沒有回應"
+        elif v == "適合拍攝":
+            short, sub = "晴朗", f"{n['n_groups']} 個來源一致度 {round(n['score'] * 100)}%"
+        elif n["pass"]:
+            short, sub = "預報晴朗，即時不支持", n["veto"]
+        else:
+            short, sub = "雲多", f"一致度僅 {round(n['score'] * 100)}%"
+        series = [p for per in n["groups"].values() for p in per.values()] if n else []
+        cloud = f'夜間雲量約 {sum(p["mean"] for p in series) / len(series):.0f}%' if series else ""
+        moon = _moon_text(n) if n else ""
+        tiles.append(f'<a class="tile" href="#site{report.index(e)}" style="border-color:{color}">'
+                     f'<span class="tn">{h(e["site"]["name"])}</span>'
+                     f'<b style="color:{color}">{h(short)}</b>'
+                     f'<small>{h(sub)}</small><small>{h(cloud)}</small><small>{h(moon)}</small></a>')
+    night = f"{label:%m/%d} 夜" if label else "今晚"
+    ok = sum(1 for e in report if _verdict(e)[0] == "適合拍攝")
+    head = f"{ok} 個地點適合拍攝" if ok else "目前沒有適合拍攝的地點"
+    return (f'<section class="wide top"><h2>{night}總覽 <span class="sumhead">{head}</span></h2>'
+            f'<div class="tiles">{"".join(tiles)}</div></section>')
 
 
 def render(report, conf, now, outdir):
@@ -214,7 +315,7 @@ def render(report, conf, now, outdir):
             parts.append(_obs_block(lv["obs"]))
             parts.append(_cam_block(lv["cams"], idx, outdir, site, now,
                                     hotlink=conf.get("dashboard", {}).get("hotlink_cams", True)))
-        cards.append(f'<section class="card">{"".join(parts)}</section>')
+        cards.append(f'<section class="card" id="site{idx}">{"".join(parts)}</section>')
 
     # 只列這次真的有資料的來源（沒設 key 的 CWA／Windy 會自動略過，不列）
     used = list(dict.fromkeys(g for e in report for r in e["nights"] for g in r["groups"]))
@@ -225,7 +326,7 @@ def render(report, conf, now, outdir):
 <title>星空天氣儀表板</title><style>{CSS}</style></head>
 <body><header><h1>星空天氣儀表板</h1>
 <div class="sub">更新於 {now:%Y-%m-%d %H:%M}（台灣時間）· 預報來源：{h(src_names)}</div></header>
-<main>{"".join(cards)}</main>
+<main>{_tonight(report, now)}{_outlook_table(report)}{"".join(cards)}</main>
 <footer>預報是模型輸出，山區雲況本來就難預測；「即時」資料（衛星約 20–30 分鐘延遲、測站每 10–60 分鐘更新、
 攝影機畫面為擷取當下的一張）只用來否決預報，不能保證晴朗。標示「代用」的測站或影像不在拍攝地點本地。
 除了攝影機畫面（直接嵌入原始來源、每分鐘重新載入），其餘內容在每次排程執行時更新。<br>
