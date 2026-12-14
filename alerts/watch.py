@@ -330,6 +330,24 @@ def decide(r, veto, prev, conf, force=False):
     return "worse", "多數預報來源改判雲量偏多"
 
 
+def confirm_change(state, key, prev, kind, now, conf, force=False):
+    """狀態變化（轉差／再次轉晴）要連續 confirm_checks 次檢查都成立才通知，避免星星數、雲量在門檻附近來回跳動。
+    第一次看到只記在 state 的 cand 欄位；中間斷掉（又變回原狀態）或隔太久就重算。首次的「預報晴朗」不用等。"""
+    need = 1 if force else conf.get("confirm_checks", 2)
+    if prev is None or need <= 1:
+        return kind
+    if kind in (None, "clear"):
+        for k in ("cand", "cand_n", "cand_t"):
+            prev.pop(k, None)
+        state[key] = prev
+        return kind
+    fresh = prev.get("cand_t") and (now - datetime.fromisoformat(prev["cand_t"])) <= timedelta(minutes=conf.get("confirm_window_min", 100))
+    n = prev.get("cand_n", 0) + 1 if (prev.get("cand") == kind and fresh) else 1
+    prev.update(cand=kind, cand_n=n, cand_t=now.isoformat(timespec="minutes"))
+    state[key] = prev
+    return kind if n >= need else None
+
+
 def build_message(site, r, kind="clear"):
     h0, h1 = r["hours"][0]["t"], r["hours"][-1]["t"] + HOUR
     lines = []
@@ -527,7 +545,12 @@ def main():
                 r["veto"] = veto
                 if veto:
                     print(f"  → 預報晴朗，但{veto}")
-            kind, why = decide(r, veto, prev_entry(state.get(key)), conf, args.force)
+            prev = prev_entry(state.get(key))
+            kind, why = decide(r, veto, prev, conf, args.force)
+            raw = kind
+            kind = confirm_change(state, key, prev, kind, now, conf, args.force)
+            if raw and not kind:
+                print(f"  → 偵測到「{KIND_TEXT[raw]}」（{why or '預報'}），再確認一次才通知")
             if kind:
                 r["why_bad"] = why
                 pending.append((site, r, key, kind))

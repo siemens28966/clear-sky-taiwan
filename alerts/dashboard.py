@@ -153,7 +153,7 @@ def _cam_block(cams, idx, outdir, site, now, hotlink=True):
         ft = f'（影像檔時間 {frame:%H:%M}）' if frame else ""
         out.append(f'<figure class="cam">{img_html}<div class="muted frametime"></div><figcaption><b>{h(cam["label"])}</b>{h(proxy)} · '
                    f'{when} · <a href="{h(src)}" target="_blank" rel="noopener">開啟即時來源</a>'
-                   f'<br><span class="muted">{"判定所用畫面：" if checked else "判定："}</span>{_ago(checked, "", 45)}{h(ft)}'
+                   f'<br><span class="muted">{"判定所用畫面：" if checked else "判定："}</span>{_ago(checked, "", 60)}{h(ft)}'
                    f'<span class="muted">{"　→　" if checked else ""}</span>{verdict}'
                    f'<span class="stalenote" hidden></span>'
                    f'</figcaption></figure>')
@@ -316,7 +316,7 @@ def _tonight(report, now):
     ok = sum(1 for e in report if _verdict(e)[0] == "適合拍攝")
     head = f"{ok} 個地點適合拍攝" if ok else "目前沒有適合拍攝的地點"
     return (f'<section class="wide top"><h2>{night}總覽 <span class="sumhead">{head}</span> '
-            f'<span class="sumhead">判定時間 {_ago(now, "", 150)}</span></h2>'
+            f'<span class="sumhead">判定時間 {_ago(now, "", 90)}</span></h2>'
             f'<div class="tiles">{"".join(tiles)}</div></section>')
 
 
@@ -410,7 +410,7 @@ def _taiwan_sat_block(sat, report, outdir, stats=None):
                      f'<span class="muted">（高雲 {tw["high"]}%、中雲 {tw["mid"]}%；範圍為台灣本島向外約 12 公里）</span></div>'
                      f'<table class="sitecloud"><thead><tr><th>地點</th><th>周圍 25 公里的衛星雲量</th><th></th></tr></thead>'
                      f'<tbody>{"".join(rows)}</tbody></table></div>')
-    txt = (f'衛星圖時間 {_ago(sat["time"], "", 120)}，Himawari-9 第 13 頻道（10.4µm 紅外線），約 1.6 公里／像素。'
+    txt = (f'衛星圖時間 {_ago(sat["time"], "", 90)}，Himawari-9 第 13 頻道（10.4µm 紅外線），約 1.6 公里／像素。'
            f'<b>紅外線圖</b>：看的是溫度，不是可見光；越亮＝越冷＝雲頂越高，黃、青色是 -30°C 以下的高雲。'
            f'<b>雲分類圖</b>：白＝高雲（&lt; -30°C）、藍＝中雲（-30～-10°C）。'
            f'黃色線是海岸線（Natural Earth 10m），圓點顏色對應各地點今晚的判定。'
@@ -464,7 +464,7 @@ def render(report, conf, now, outdir, tw_sat=None, tw_stats=None):
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>星空天氣儀表板</title><style>{CSS}</style></head>
 <body><header><h1>星空天氣儀表板</h1>
-<div class="sub">判定與資料更新於 {now:%Y-%m-%d} {_ago(now, "", 150)}（台灣時間，約每 2 小時重算一次；攝影機畫面是即時的，判定不是）· 預報來源：{h(src_names)}</div></header>
+<div class="sub">判定與資料更新於 {now:%Y-%m-%d} {_ago(now, "", 90)}（台灣時間，約每 30 分鐘重算一次；攝影機畫面是即時的，判定不是）· 預報來源：{h(src_names)}</div></header>
 <main>{_tonight(report, now)}{_taiwan_sat_block(tw_sat, report, outdir, tw_stats)}{_outlook_table(report)}{"".join(cards)}</main>
 <footer>預報是模型輸出，山區雲況本來就難預測；「即時」資料（衛星約 20–30 分鐘延遲、測站每 10–60 分鐘更新、
 攝影機畫面為擷取當下的一張）只用來否決預報，不能保證晴朗。標示「代用」的測站或影像不在拍攝地點本地。
@@ -491,7 +491,7 @@ function fmtAgo(el) {{
   var stale = el.dataset.stale && m > +el.dataset.stale;
   el.classList.toggle("stale", !!stale);
   var fig = el.closest("figure.cam");
-  if (fig) {{ var n = fig.querySelector(".stalenote"); if (n) {{ n.hidden = !stale; n.textContent = "⚠ 這個判定是 " + ago + " 的畫面，上方即時畫面可能已經不同；判定約每 2 小時更新一次。"; }} }}
+  if (fig) {{ var n = fig.querySelector(".stalenote"); if (n) {{ n.hidden = !stale; n.textContent = "⚠ 這個判定是 " + ago + " 的畫面，上方即時畫面可能已經不同；判定約每 30 分鐘更新一次。"; }} }}
 }}
 function tickAgo() {{ document.querySelectorAll(".ago").forEach(fmtAgo); }}
 tickAgo(); setInterval(tickAgo, 30000);

@@ -6,6 +6,8 @@
   "min_vote_ratio": 0.6,
   "min_sources": 2,
   "horizon_hours": 40,
+  "confirm_checks": 2,
+  "confirm_window_min": 100,
   "outlook_hours": 192,
   "live": {
     "_說明": "即時檢查只用來否決預報：衛星（Himawari-9 紅外線，免 key）、氣象署即時測站（obs，免 key）、攝影機（method=stars 本機數星星免 key；否則需 ANTHROPIC_API_KEY）。只套用在 veto_within_hours 小時內開始的夜晚。",
