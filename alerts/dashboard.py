@@ -180,6 +180,10 @@ main{max-width:1280px;margin:0 auto;padding:12px 20px 40px;display:grid;grid-tem
 .cam figcaption{font-size:13px;color:#aab1c5;margin-top:4px}
 .muted{color:#8b93a7;font-size:13px}
 .wide{grid-column:1/-1}
+.satwrap{position:relative;max-width:900px;margin:8px auto}
+.satwrap img{width:100%;height:auto;display:block;border-radius:10px}
+.satwrap .overlay{position:absolute;inset:0;width:100%;height:100%}
+
 .top h2{font-size:18px;margin:4px 0 10px}
 .sumhead{font-size:14px;font-weight:500;color:#8b93a7;margin-left:6px}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
@@ -285,7 +289,64 @@ def _tonight(report, now):
             f'<div class="tiles">{"".join(tiles)}</div></section>')
 
 
-def render(report, conf, now, outdir):
+# 台灣本島簡化輪廓（經度, 緯度），只用來在衛星圖上標位置，不是精確海岸線
+TAIWAN_OUTLINE = [(121.54, 25.30), (121.75, 25.15), (121.93, 25.00), (121.87, 24.60), (121.62, 24.00), (121.37, 23.10),
+                  (121.15, 22.75), (120.90, 22.35), (120.85, 21.90), (120.70, 22.00), (120.60, 22.35), (120.27, 22.60),
+                  (120.10, 23.00), (120.15, 23.45), (120.15, 23.75), (120.50, 24.25), (120.70, 24.60), (120.90, 24.85),
+                  (121.05, 25.05), (121.40, 25.18)]
+
+
+def _taiwan_sat_block(sat, report, outdir):
+    """全台衛星雲圖：台灣周邊的紅外線圖，疊上台灣輪廓、各拍攝地點與經緯線。"""
+    if not sat:
+        return ""
+    if not sat.get("ok"):
+        return (f'<section class="card wide"><h2>全台衛星雲圖</h2>'
+                f'<div class="muted">無法取得：{h(sat.get("why", ""))}</div></section>')
+    img = sat["img"]
+    img.save(outdir / "img" / "sat_taiwan.png", optimize=True)
+    W, H = img.size
+    (la1, la0), (lo0, lo1), step = (sat["lat"][1], sat["lat"][0]), sat["lon"], sat["step"]
+    X = lambda lon: (lon - lo0) / step  # noqa: E731
+    Y = lambda lat: (la1 - lat) / step  # noqa: E731
+    out = [f'<svg viewBox="0 0 {W} {H}" class="overlay" preserveAspectRatio="xMidYMid meet">']
+    for lat in range(int(la0) + 1, int(la1) + 1, 2):
+        out.append(f'<line x1="0" y1="{Y(lat):.0f}" x2="{W}" y2="{Y(lat):.0f}" stroke="#fff" stroke-opacity=".18"/>'
+                   f'<text x="4" y="{Y(lat) - 4:.0f}" fill="#fff" fill-opacity=".6" font-size="13">{lat}°N</text>')
+    for lon in range(int(lo0) + 1, int(lo1) + 1, 2):
+        out.append(f'<line x1="{X(lon):.0f}" y1="0" x2="{X(lon):.0f}" y2="{H}" stroke="#fff" stroke-opacity=".18"/>'
+                   f'<text x="{X(lon) + 3:.0f}" y="{H - 5}" fill="#fff" fill-opacity=".6" font-size="13">{lon}°E</text>')
+    pts = " ".join(f"{X(lo):.1f},{Y(la):.1f}" for lo, la in TAIWAN_OUTLINE)
+    out.append(f'<polygon points="{pts}" fill="none" stroke="#ffd34d" stroke-width="1.6" stroke-opacity=".9"/>')
+    for e in report:
+        st = e["site"]
+        n = (e["nights"] or [None])[0]
+        col = MUTE if n is None else (GOOD if n["pass"] and not n.get("veto") else WARN if n["pass"] else BAD)
+        x, y = X(st["lon"]), Y(st["lat"])
+        out.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" fill="{col}" stroke="#000" stroke-width="1.5"/>')
+    # 標籤（避開重疊：鳶峰／昆陽幾乎同一點，合併成一個標籤）
+    seen = {}
+    for e in report:
+        st = e["site"]
+        key = (round(st["lat"], 1), round(st["lon"], 1))
+        seen.setdefault(key, []).append(st["name"])
+    for (la, lo), names in seen.items():
+        real = next(e["site"] for e in report if e["site"]["name"] == names[0])
+        x, y = X(real["lon"]), Y(real["lat"])
+        left = names[0] in ("大雪山", "塔塔加")
+        out.append(f'<text x="{x + (-9 if left else 9):.1f}" y="{y + 4:.1f}" fill="#fff" font-size="14" font-weight="600" '
+                   f'text-anchor="{"end" if left else "start"}" stroke="#000" stroke-width="3" paint-order="stroke">'
+                   f'{h("／".join(names))}</text>')
+    out.append("</svg>")
+    txt = (f'{sat["time"]:%H:%M}（{sat["age_min"]} 分鐘前）Himawari-9 紅外線，約 1.6 公里／像素。'
+           f'<b>灰階越亮，雲頂越冷、雲越高</b>；黃色線是台灣輪廓（簡化示意），圓點顏色對應各地點今晚的判定。'
+           f'暗的地方是暖的地表或海面（晴空），亮的地方是雲。貼地的低雲、霧或雲海在紅外線上不明顯，要和測站、相機一起看。')
+    return (f'<section class="card wide"><h2>全台衛星雲圖</h2>'
+            f'<div class="satwrap"><img src="img/sat_taiwan.png" width="{W}" height="{H}" alt="台灣周邊衛星雲圖">{"".join(out)}</div>'
+            f'<div class="muted">{txt}</div></section>')
+
+
+def render(report, conf, now, outdir, tw_sat=None):
     outdir = Path(outdir)
     (outdir / "img").mkdir(parents=True, exist_ok=True)
     cards = []
@@ -326,7 +387,7 @@ def render(report, conf, now, outdir):
 <title>星空天氣儀表板</title><style>{CSS}</style></head>
 <body><header><h1>星空天氣儀表板</h1>
 <div class="sub">更新於 {now:%Y-%m-%d %H:%M}（台灣時間）· 預報來源：{h(src_names)}</div></header>
-<main>{_tonight(report, now)}{_outlook_table(report)}{"".join(cards)}</main>
+<main>{_tonight(report, now)}{_taiwan_sat_block(tw_sat, report, outdir)}{_outlook_table(report)}{"".join(cards)}</main>
 <footer>預報是模型輸出，山區雲況本來就難預測；「即時」資料（衛星約 20–30 分鐘延遲、測站每 10–60 分鐘更新、
 攝影機畫面為擷取當下的一張）只用來否決預報，不能保證晴朗。標示「代用」的測站或影像不在拍攝地點本地。
 除了攝影機畫面（直接嵌入原始來源、每分鐘重新載入），其餘內容在每次排程執行時更新。<br>

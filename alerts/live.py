@@ -86,6 +86,78 @@ def satellite_check(site, air_temp_c, now_utc=None, box=2, cold_margin=8.0):
     return {"ok": False, "why": f"抓不到衛星圖塊：{last_err}"}
 
 
+# 全台衛星圖範圍（含周邊海域，才看得到從哪裡飄過來的雲）
+TW_BOX = {"lat": (19.0, 28.5), "lon": (115.0, 127.0)}
+TW_STEP = 0.015  # 輸出圖每像素幾度（約 1.6 公里，比衛星原生 2 公里稍細）
+
+
+def himawari_pixels(lat, lon, zoom=ZOOM):
+    """himawari_pixel 的 numpy 向量版。lat、lon 是同形狀的陣列（度）。"""
+    import numpy as np
+    rp, re = 6356.7523, 6378.137
+    la, lo = np.radians(lat), np.radians(lon - 140.69)
+    phi = np.arctan((rp ** 2 / re ** 2) * np.tan(la))
+    rl = rp / np.sqrt(1 - (1 - rp ** 2 / re ** 2) * np.cos(phi) ** 2)
+    r1 = 42171.7 - rl * np.cos(phi) * np.cos(lo)
+    r2 = -rl * np.cos(phi) * np.sin(lo)
+    r3 = rl * np.sin(phi)
+    sn = np.sqrt(r1 * r1 + r2 * r2 + r3 * r3)
+    x, y = np.arctan(-r2 / r1), np.arcsin(r3 / sn)
+    f = 2 ** (zoom - 5)
+    return (x + 0.15186500549316406) / 1.4e-5 * f, (0.15186500549316406 - y) / 1.4e-5 * f
+
+
+def _colorize(bt):
+    """亮度溫度（°C）→ 好讀的 RGB：暖（地表、海面）暗，冷（雲頂）亮；低於 -30°C 的高雲依溫度染色。"""
+    import numpy as np
+    g = np.clip((28 - bt) / 68.0, 0, 1) ** 0.85 * 235
+    rgb = np.stack([g, g, g], axis=-1)
+    cold = np.clip((-30 - bt) / 40.0, 0, 1)[..., None]
+    tint = np.array([60, 200, 255]) * (1 - cold) + np.array([255, 235, 80]) * cold
+    m = (bt < -30)[..., None]
+    return np.where(m, tint, rgb).astype("uint8")
+
+
+def taiwan_satellite(now_utc=None):
+    """抓 Himawari-9 第 13 頻道，重新投影成「北在上、經緯度等距」的台灣周邊圖。
+    回傳 {'ok','img','time','age_min','lat','lon'}，img 左上角是 (lat 最大, lon 最小)，每像素 TW_STEP 度，
+    所以地點位置是簡單的線性換算。"""
+    import numpy as np
+    from PIL import Image
+    now_utc = now_utc or datetime.now(timezone.utc)
+    lats = np.arange(TW_BOX["lat"][1], TW_BOX["lat"][0], -TW_STEP)
+    lons = np.arange(TW_BOX["lon"][0], TW_BOX["lon"][1], TW_STEP)
+    LON, LAT = np.meshgrid(lons, lats)
+    px, py = himawari_pixels(LAT, LON)
+    c0, c1, r0, r1 = int(px.min() // TILE), int(px.max() // TILE), int(py.min() // TILE), int(py.max() // TILE)
+    times = _get(f"{SLIDER}/data/json/himawari/full_disk/band_13/latest_times.json").json()["timestamps_int"]
+    last_err = None
+    for ts in times[:4]:
+        ts = str(ts)
+        t = datetime.strptime(ts, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+        idx = np.zeros(((r1 - r0 + 1) * TILE, (c1 - c0 + 1) * TILE), dtype="float32")
+        try:
+            for r in range(r0, r1 + 1):
+                for c in range(c0, c1 + 1):
+                    url = (f"{SLIDER}/data/imagery/{ts[:4]}/{ts[4:6]}/{ts[6:8]}/himawari---full_disk/band_13/{ts}/"
+                           f"{ZOOM:02d}/{r:03d}_{c:03d}.png")
+                    idx[(r - r0) * TILE:(r - r0 + 1) * TILE, (c - c0) * TILE:(c - c0 + 1) * TILE] = \
+                        np.array(Image.open(io.BytesIO(_get(url).content)))
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            continue
+        age = (now_utc - t).total_seconds() / 60
+        if age > 120:
+            return {"ok": False, "why": f"最新衛星圖已是 {round(age)} 分鐘前"}
+        ix = np.clip((px - c0 * TILE).round().astype(int), 0, idx.shape[1] - 1)
+        iy = np.clip((py - r0 * TILE).round().astype(int), 0, idx.shape[0] - 1)
+        v = idx[iy, ix]
+        bt = np.where(v <= 174.7, (114.8 - v) / 2, -30 - (v - 174.7))  # 同 index_to_celsius
+        return {"ok": True, "img": Image.fromarray(_colorize(bt)), "time": t.astimezone(timezone(timedelta(hours=8))),
+                "age_min": round(age), "lat": TW_BOX["lat"], "lon": TW_BOX["lon"], "step": TW_STEP}
+    return {"ok": False, "why": f"抓不到衛星圖塊：{last_err}"}
+
+
 _air_cache = {}
 
 

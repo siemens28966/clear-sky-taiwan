@@ -566,7 +566,13 @@ def main():
 
     if args.dashboard:
         import dashboard
-        dashboard.render(report, conf, now, Path(args.dashboard))
+        tw_sat = None
+        if conf.get("live", {}).get("satellite", True):
+            try:
+                tw_sat = live.taiwan_satellite()
+            except Exception as e:  # noqa: BLE001
+                tw_sat = {"ok": False, "why": str(e)}
+        dashboard.render(report, conf, now, Path(args.dashboard), tw_sat)
 
     if not args.dry_run:
         cutoff = (now - timedelta(days=5)).isoformat()
