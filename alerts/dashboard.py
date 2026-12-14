@@ -299,11 +299,28 @@ def _tonight(report, now):
             f'<div class="tiles">{"".join(tiles)}</div></section>')
 
 
-# 台灣本島簡化輪廓（經度, 緯度），只用來在衛星圖上標位置，不是精確海岸線
-TAIWAN_OUTLINE = [(121.54, 25.30), (121.75, 25.15), (121.93, 25.00), (121.87, 24.60), (121.62, 24.00), (121.37, 23.10),
-                  (121.15, 22.75), (120.90, 22.35), (120.85, 21.90), (120.70, 22.00), (120.60, 22.35), (120.27, 22.60),
-                  (120.10, 23.00), (120.15, 23.45), (120.15, 23.75), (120.50, 24.25), (120.70, 24.60), (120.90, 24.85),
-                  (121.05, 25.05), (121.40, 25.18)]
+# 台灣本島簡化輪廓（備用，只在找不到海岸線檔時使用）
+_CRUDE = [(121.54, 25.30), (121.75, 25.15), (121.93, 25.00), (121.87, 24.60), (121.62, 24.00), (121.37, 23.10),
+          (121.15, 22.75), (120.90, 22.35), (120.85, 21.90), (120.70, 22.00), (120.60, 22.35), (120.27, 22.60),
+          (120.10, 23.00), (120.15, 23.45), (120.15, 23.75), (120.50, 24.25), (120.70, 24.60), (120.90, 24.85),
+          (121.05, 25.05), (121.40, 25.18)]
+
+
+def _load_coast():
+    """海岸線：Natural Earth 10m（公有領域），已裁成台灣周邊（coast_taiwan.json）。
+    回傳 (所有線段, 台灣本島的輪廓)；本島 = 落在台灣範圍內點數最多的那一條線。"""
+    f = Path(__file__).with_name("coast_taiwan.json")
+    try:
+        import json
+        lines = [[tuple(pt) for pt in ln] for ln in json.loads(f.read_text(encoding="utf-8"))]
+    except Exception:  # noqa: BLE001
+        return [], _CRUDE
+    island = max((ln for ln in lines if all(21.5 <= la <= 25.6 and 119.8 <= lo <= 122.3 for lo, la in ln)),
+                 key=len, default=None)
+    return lines, island or _CRUDE
+
+
+COAST_LINES, TAIWAN_OUTLINE = _load_coast()
 
 
 def _taiwan_sat_block(sat, report, outdir, stats=None):
@@ -327,8 +344,13 @@ def _taiwan_sat_block(sat, report, outdir, stats=None):
     for lon in range(int(lo0) + 1, int(lo1) + 1, 2):
         out.append(f'<line x1="{X(lon):.0f}" y1="0" x2="{X(lon):.0f}" y2="{H}" stroke="#fff" stroke-opacity=".18"/>'
                    f'<text x="{X(lon) + 3:.0f}" y="{H - 5}" fill="#fff" fill-opacity=".6" font-size="13">{lon}°E</text>')
-    pts = " ".join(f"{X(lo):.1f},{Y(la):.1f}" for lo, la in TAIWAN_OUTLINE)
-    out.append(f'<polygon points="{pts}" fill="none" stroke="#ffd34d" stroke-width="1.6" stroke-opacity=".9"/>')
+    for ln in COAST_LINES:  # 真實海岸線（本島以外的陸地／島嶼用較細的線）
+        pts = " ".join(f"{X(lo):.1f},{Y(la):.1f}" for lo, la in ln)
+        out.append(f'<polyline points="{pts}" fill="none" stroke="#ffd34d" stroke-width="{1.5 if ln is TAIWAN_OUTLINE else 0.8}" '
+                   f'stroke-opacity="{.95 if ln is TAIWAN_OUTLINE else .5}" stroke-linejoin="round"/>')
+    if not COAST_LINES:
+        pts = " ".join(f"{X(lo):.1f},{Y(la):.1f}" for lo, la in TAIWAN_OUTLINE)
+        out.append(f'<polygon points="{pts}" fill="none" stroke="#ffd34d" stroke-width="1.6" stroke-opacity=".9"/>')
     for e in report:
         st = e["site"]
         n = (e["nights"] or [None])[0]
@@ -370,7 +392,7 @@ def _taiwan_sat_block(sat, report, outdir, stats=None):
     txt = (f'{sat["time"]:%H:%M}（{sat["age_min"]} 分鐘前）Himawari-9 第 13 頻道（10.4µm 紅外線），約 1.6 公里／像素。'
            f'<b>紅外線圖</b>：看的是溫度，不是可見光；越亮＝越冷＝雲頂越高，黃、青色是 -30°C 以下的高雲。'
            f'<b>雲分類圖</b>：白＝高雲（&lt; -30°C）、藍＝中雲（-30～-10°C）。'
-           f'黃色線是台灣輪廓（簡化示意），圓點顏色對應各地點今晚的判定。'
+           f'黃色線是海岸線（Natural Earth 10m），圓點顏色對應各地點今晚的判定。'
            f'<b>限制</b>：只有一個紅外線頻道，貼地的低雲、霧、雲海分不出來（夜間山區地表本來就很冷，硬分類只會誤判），'
            f'所以「雲量」是中高雲，以及和地點同高度或更高的雲；低雲請看測站與相機。')
     return (f'<section class="card wide"><h2>全台衛星雲圖</h2>'
@@ -426,7 +448,7 @@ def render(report, conf, now, outdir, tw_sat=None, tw_stats=None):
 <footer>預報是模型輸出，山區雲況本來就難預測；「即時」資料（衛星約 20–30 分鐘延遲、測站每 10–60 分鐘更新、
 攝影機畫面為擷取當下的一張）只用來否決預報，不能保證晴朗。標示「代用」的測站或影像不在拍攝地點本地。
 除了攝影機畫面（直接嵌入原始來源、每分鐘重新載入），其餘內容在每次排程執行時更新。<br>
-資料來源：Open-Meteo、7Timer!、中央氣象署開放資料、Himawari-9 衛星圖（RAMMB／CIRA SLIDER，JMA）、
+資料來源：Open-Meteo、7Timer!、Natural Earth（海岸線，公有領域）、中央氣象署開放資料、Himawari-9 衛星圖（RAMMB／CIRA SLIDER，JMA）、
 臺北天文館、國立中央大學鹿林天文台、陽明山國家公園管理處。本頁與上述單位無關。</footer>
 <script>
 setInterval(function () {{
