@@ -147,13 +147,15 @@ def cwa_stations():
             continue
         for s in stations:
             w = s["WeatherElement"]
-            if w.get("Weather") in (None, "", "-99"):
-                continue
+            wx = w.get("Weather")
+            wx = None if wx in (None, "", "-99") else wx  # 整點資料的天氣現象常晚幾分鐘才補上
             c = next(x for x in s["GeoInfo"]["Coordinates"] if x["CoordinateName"] == "WGS84")
             rec = {"id": s["StationId"], "name": s["StationName"], "time": datetime.fromisoformat(s["ObsTime"]["DateTime"]),
-                   "weather": w["Weather"], "rh": w.get("RelativeHumidity"), "alt": float(s["GeoInfo"]["StationAltitude"]),
+                   "weather": wx, "rh": w.get("RelativeHumidity"), "alt": float(s["GeoInfo"]["StationAltitude"]),
                    "lat": float(c["StationLatitude"]), "lon": float(c["StationLongitude"])}
-            if rec["id"] not in out or rec["time"] > out[rec["id"]]["time"]:
+            old = out.get(rec["id"])
+            # 有天氣現象的優先（即使稍舊）；同樣有或沒有時取較新的
+            if old is None or (rec["weather"] is not None, rec["time"]) > (old["weather"] is not None, old["time"]):
                 out[rec["id"]] = rec
     _obs_cache = out
     return out
@@ -176,6 +178,10 @@ def obs_check(site, station_ids, now_utc=None, max_age_min=120):
         dist = _km(site["lat"], site["lon"], s["lat"], s["lon"])
         where = f"{s['name']}站" + (f"（代用測站：距{dist:.0f}公里、海拔{s['alt']:.0f}m）" if dist >= 1.5 else "")
         rh = f"，濕度 {s['rh']}%" if s.get("rh") not in (None, "-99") else ""
+        if s["weather"] is None:
+            res.append({"ok": True, "bad": False, "weather": None,
+                        "text": f"{where} {s['time']:%H:%M}：天氣現象暫無資料{rh}"})
+            continue
         res.append({"ok": True, "bad": any(k in s["weather"] for k in CWA_BAD_WEATHER), "weather": s["weather"],
                     "text": f"{where} {s['time']:%H:%M}：{s['weather']}{rh}"})
     return res
