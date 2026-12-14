@@ -572,7 +572,14 @@ def main():
                 tw_sat = live.taiwan_satellite()
             except Exception as e:  # noqa: BLE001
                 tw_sat = {"ok": False, "why": str(e)}
-        dashboard.render(report, conf, now, Path(args.dashboard), tw_sat)
+        tw_stats = None
+        if tw_sat and tw_sat.get("ok"):
+            try:
+                tw_stats = live.cloud_stats(tw_sat, conf["sites"], dashboard.TAIWAN_OUTLINE,
+                                            cold_margin=conf.get("live", {}).get("cold_margin", 6))
+            except Exception as e:  # noqa: BLE001
+                print(f"  [警告] 衛星雲量統計失敗：{e}")
+        dashboard.render(report, conf, now, Path(args.dashboard), tw_sat, tw_stats)
 
     if not args.dry_run:
         cutoff = (now - timedelta(days=5)).isoformat()

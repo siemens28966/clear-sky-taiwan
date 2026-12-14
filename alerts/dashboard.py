@@ -180,6 +180,16 @@ main{max-width:1280px;margin:0 auto;padding:12px 20px 40px;display:grid;grid-tem
 .cam figcaption{font-size:13px;color:#aab1c5;margin-top:4px}
 .muted{color:#8b93a7;font-size:13px}
 .wide{grid-column:1/-1}
+.tabs{display:flex;gap:8px;margin:6px 0}
+.tab{background:#0f1525;color:#aab1c5;border:1px solid #2c3550;border-radius:999px;padding:6px 14px;font-size:13px;cursor:pointer}
+.tab.on{background:#1c2a52;color:#fff;border-color:#4a6ad8}
+.satimg[hidden]{display:none}
+.cloudstat{margin:10px 0}
+.cloudstat .big{display:flex;gap:10px;flex-wrap:wrap;align-items:baseline;font-size:15px;margin-bottom:6px}
+.cloudstat .big b{font-size:20px}
+.sitecloud{border-collapse:collapse;width:100%;font-size:13px}
+.sitecloud th{text-align:left;color:#8b93a7;font-weight:500;padding:4px 6px;border-bottom:1px solid #2c3550}
+.sitecloud td{padding:5px 6px;border-bottom:1px solid #1c2540}
 .satwrap{position:relative;max-width:900px;margin:8px auto}
 .satwrap img{width:100%;height:auto;display:block;border-radius:10px}
 .satwrap .overlay{position:absolute;inset:0;width:100%;height:100%}
@@ -296,7 +306,7 @@ TAIWAN_OUTLINE = [(121.54, 25.30), (121.75, 25.15), (121.93, 25.00), (121.87, 24
                   (121.05, 25.05), (121.40, 25.18)]
 
 
-def _taiwan_sat_block(sat, report, outdir):
+def _taiwan_sat_block(sat, report, outdir, stats=None):
     """全台衛星雲圖：台灣周邊的紅外線圖，疊上台灣輪廓、各拍攝地點與經緯線。"""
     if not sat:
         return ""
@@ -304,7 +314,8 @@ def _taiwan_sat_block(sat, report, outdir):
         return (f'<section class="card wide"><h2>全台衛星雲圖</h2>'
                 f'<div class="muted">無法取得：{h(sat.get("why", ""))}</div></section>')
     img = sat["img"]
-    img.save(outdir / "img" / "sat_taiwan.png", optimize=True)
+    img.save(outdir / "img" / "sat_taiwan_ir.png", optimize=True)
+    live.cloud_map(sat)[0].save(outdir / "img" / "sat_taiwan_cloud.png", optimize=True)
     W, H = img.size
     (la1, la0), (lo0, lo1), step = (sat["lat"][1], sat["lat"][0]), sat["lon"], sat["step"]
     X = lambda lon: (lon - lo0) / step  # noqa: E731
@@ -338,15 +349,39 @@ def _taiwan_sat_block(sat, report, outdir):
                    f'text-anchor="{"end" if left else "start"}" stroke="#000" stroke-width="3" paint-order="stroke">'
                    f'{h("／".join(names))}</text>')
     out.append("</svg>")
-    txt = (f'{sat["time"]:%H:%M}（{sat["age_min"]} 分鐘前）Himawari-9 紅外線，約 1.6 公里／像素。'
-           f'<b>灰階越亮，雲頂越冷、雲越高</b>；黃色線是台灣輪廓（簡化示意），圓點顏色對應各地點今晚的判定。'
-           f'暗的地方是暖的地表或海面（晴空），亮的地方是雲。貼地的低雲、霧或雲海在紅外線上不明顯，要和測站、相機一起看。')
+    # ---- 雲量數字
+    stat_html = ""
+    if stats:
+        tw = stats["taiwan"]
+        rows = []
+        for e in report:
+            st = e["site"]
+            x = stats["sites"].get(st["name"])
+            if not x:
+                rows.append(f'<tr><td>{h(st["name"])}</td><td colspan="2" class="muted">沒有氣溫資料，無法判斷</td></tr>')
+                continue
+            cls_, word = (BAD, "有雲") if x["cloud"] >= 40 else (WARN, "部分有雲") if x["cloud"] >= 10 else (GOOD, "未見雲")
+            rows.append(f'<tr><td>{h(st["name"])}</td><td><b style="color:{cls_}">{x["cloud"]}%</b> {word}</td>'
+                        f'<td class="muted">氣溫 {x["air"]:.0f}°C，雲頂比這冷 6°C 以上才算</td></tr>')
+        stat_html = (f'<div class="cloudstat"><div class="big"><span>全台中高雲覆蓋 <b>{tw["mid"] + tw["high"]}%</b></span>'
+                     f'<span class="muted">（高雲 {tw["high"]}%、中雲 {tw["mid"]}%；範圍為台灣本島向外約 12 公里）</span></div>'
+                     f'<table class="sitecloud"><thead><tr><th>地點</th><th>周圍 25 公里的衛星雲量</th><th></th></tr></thead>'
+                     f'<tbody>{"".join(rows)}</tbody></table></div>')
+    txt = (f'{sat["time"]:%H:%M}（{sat["age_min"]} 分鐘前）Himawari-9 第 13 頻道（10.4µm 紅外線），約 1.6 公里／像素。'
+           f'<b>紅外線圖</b>：看的是溫度，不是可見光；越亮＝越冷＝雲頂越高，黃、青色是 -30°C 以下的高雲。'
+           f'<b>雲分類圖</b>：白＝高雲（&lt; -30°C）、藍＝中雲（-30～-10°C）。'
+           f'黃色線是台灣輪廓（簡化示意），圓點顏色對應各地點今晚的判定。'
+           f'<b>限制</b>：只有一個紅外線頻道，貼地的低雲、霧、雲海分不出來（夜間山區地表本來就很冷，硬分類只會誤判），'
+           f'所以「雲量」是中高雲，以及和地點同高度或更高的雲；低雲請看測站與相機。')
     return (f'<section class="card wide"><h2>全台衛星雲圖</h2>'
-            f'<div class="satwrap"><img src="img/sat_taiwan.png" width="{W}" height="{H}" alt="台灣周邊衛星雲圖">{"".join(out)}</div>'
-            f'<div class="muted">{txt}</div></section>')
+            f'<div class="tabs"><button class="tab on" data-show="ir">紅外線</button>'
+            f'<button class="tab" data-show="cloud">雲分類（真實雲量）</button></div>'
+            f'<div class="satwrap"><img class="satimg" data-k="ir" src="img/sat_taiwan_ir.png" width="{W}" height="{H}" alt="台灣周邊紅外線衛星圖">'
+            f'<img class="satimg" data-k="cloud" src="img/sat_taiwan_cloud.png" width="{W}" height="{H}" alt="台灣周邊雲分類圖" hidden>'
+            f'{"".join(out)}</div>{stat_html}<div class="muted">{txt}</div></section>')
 
 
-def render(report, conf, now, outdir, tw_sat=None):
+def render(report, conf, now, outdir, tw_sat=None, tw_stats=None):
     outdir = Path(outdir)
     (outdir / "img").mkdir(parents=True, exist_ok=True)
     cards = []
@@ -387,7 +422,7 @@ def render(report, conf, now, outdir, tw_sat=None):
 <title>星空天氣儀表板</title><style>{CSS}</style></head>
 <body><header><h1>星空天氣儀表板</h1>
 <div class="sub">更新於 {now:%Y-%m-%d %H:%M}（台灣時間）· 預報來源：{h(src_names)}</div></header>
-<main>{_tonight(report, now)}{_taiwan_sat_block(tw_sat, report, outdir)}{_outlook_table(report)}{"".join(cards)}</main>
+<main>{_tonight(report, now)}{_taiwan_sat_block(tw_sat, report, outdir, tw_stats)}{_outlook_table(report)}{"".join(cards)}</main>
 <footer>預報是模型輸出，山區雲況本來就難預測；「即時」資料（衛星約 20–30 分鐘延遲、測站每 10–60 分鐘更新、
 攝影機畫面為擷取當下的一張）只用來否決預報，不能保證晴朗。標示「代用」的測站或影像不在拍攝地點本地。
 除了攝影機畫面（直接嵌入原始來源、每分鐘重新載入），其餘內容在每次排程執行時更新。<br>
@@ -399,6 +434,12 @@ setInterval(function () {{
     var b = im.dataset.base; im.src = b + (b.indexOf("?") < 0 ? "?" : "&") + "t=" + Date.now();
   }});
 }}, 60000);
+document.querySelectorAll(".tab").forEach(function (b) {{
+  b.addEventListener("click", function () {{
+    document.querySelectorAll(".tab").forEach(function (x) {{ x.classList.toggle("on", x === b); }});
+    document.querySelectorAll(".satimg").forEach(function (im) {{ im.hidden = im.dataset.k !== b.dataset.show; }});
+  }});
+}});
 function failed(im) {{
   var d = document.createElement("div"); d.className = "muted";
   d.textContent = "畫面暫時載入不了，請開啟即時來源"; im.replaceWith(d);

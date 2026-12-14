@@ -153,9 +153,59 @@ def taiwan_satellite(now_utc=None):
         iy = np.clip((py - r0 * TILE).round().astype(int), 0, idx.shape[0] - 1)
         v = idx[iy, ix]
         bt = np.where(v <= 174.7, (114.8 - v) / 2, -30 - (v - 174.7))  # 同 index_to_celsius
-        return {"ok": True, "img": Image.fromarray(_colorize(bt)), "time": t.astimezone(timezone(timedelta(hours=8))),
+        return {"ok": True, "bt": bt, "img": Image.fromarray(_colorize(bt)), "time": t.astimezone(timezone(timedelta(hours=8))),
                 "age_min": round(age), "lat": TW_BOX["lat"], "lon": TW_BOX["lon"], "step": TW_STEP}
     return {"ok": False, "why": f"抓不到衛星圖塊：{last_err}"}
+
+
+# 雲分類（只用 10.4µm 紅外線的亮度溫度：雲頂越冷＝越高）
+HIGH_BT, MID_BT = -30.0, -10.0  # 高雲 < -30°C；中雲 -30～-10°C
+# 較暖的低雲不分類：夜間陸地（尤其高山）本來就比海面冷，單靠一個頻道分不出「冷地表」和「低雲」，硬分只會把山區標成有雲。
+
+
+def cloud_map(sat):
+    """回傳 (RGB 雲分類圖, 分類陣列)。0＝晴空或只有低雲（看不出來）、2＝中雲、3＝高雲。"""
+    import numpy as np
+    from PIL import Image
+    bt = sat["bt"]
+    cls = np.zeros(bt.shape, dtype="uint8")
+    cls[bt < MID_BT] = 2
+    cls[bt < HIGH_BT] = 3
+    base = (np.clip((28 - bt) / 68.0, 0, 1) ** 0.85 * 80).astype("uint8")  # 暗底，保留地形／雲紋當背景
+    rgb = np.stack([base, base, base + 10], axis=-1).astype("uint8")
+    rgb[cls == 2] = (120, 185, 255)
+    rgb[cls == 3] = (255, 255, 255)
+    return Image.fromarray(rgb), cls
+
+
+def cloud_stats(sat, sites, outline, radius_km=25, cold_margin=6.0):
+    """全台（簡化輪廓向外擴一點）的中、高雲覆蓋率（%），以及各地點周圍 radius_km 內
+    「雲頂比地點氣溫冷 cold_margin 度以上」的比例（等於和地點同高度或更高的雲）。"""
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFilter
+    bt = sat["bt"]
+    _, cls = cloud_map(sat)
+    H, W = bt.shape
+    la1, lo0, step = sat["lat"][1], sat["lon"][0], sat["step"]
+    poly = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(poly).polygon([((lo - lo0) / step, (la1 - la) / step) for lo, la in outline], fill=255)
+    island = np.array(poly.filter(ImageFilter.MaxFilter(15))) > 0  # 向外擴約 12 公里，涵蓋近岸與簡化輪廓的誤差
+    n = int(island.sum())
+    out = {"taiwan": {"high": round(float((cls[island] == 3).sum()) / n * 100),
+                      "mid": round(float((cls[island] == 2).sum()) / n * 100)}, "sites": {}}
+    yy, xx = np.mgrid[0:H, 0:W]
+    for st in sites:
+        try:
+            air = air_temp(st)
+        except Exception:  # noqa: BLE001
+            out["sites"][st["name"]] = None
+            continue
+        cx, cy = (st["lon"] - lo0) / step, (la1 - st["lat"]) / step
+        r = radius_km / (111.0 * step)
+        m = (xx - cx) ** 2 + (yy - cy) ** 2 <= r * r
+        out["sites"][st["name"]] = {"cloud": round(float((bt[m] < air - cold_margin).mean()) * 100), "air": air,
+                                    "high": round(float((cls[m] == 3).mean()) * 100)}
+    return out
 
 
 _air_cache = {}
