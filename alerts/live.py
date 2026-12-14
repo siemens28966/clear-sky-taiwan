@@ -210,7 +210,7 @@ def stars_check(cam, dark):
     clear_n, over_n = cam.get("stars_clear", 100), cam.get("stars_overcast", 25)
     state = "clear" if n >= clear_n else ("partly" if n >= over_n else "overcast")
     return {"ok": True, "state": state, "stars": n, "cloud_pct": None,
-            "note": f"數到 {n} 顆星（≥{clear_n} 晴朗、<{over_n} 滿天雲）",
+            "note": f"數到 {n} 顆星（≥{clear_n} 晴朗、<{over_n} 雲太多）",
             "label": cam["label"], "proxy": bool(cam.get("proxy"))}
 
 

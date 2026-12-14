@@ -18,6 +18,7 @@ import json
 import math
 import os
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -96,13 +97,14 @@ def sky_at(dt, lat, lon):
 
 def http_json(method, url, **kw):
     last = None
-    for _ in range(3):
+    for attempt in range(3):
         try:
             r = requests.request(method, url, timeout=30, **kw)
             r.raise_for_status()
             return r.json()
         except Exception as e:  # noqa: BLE001
             last = e
+            time.sleep(3 * (attempt + 1))  # GitHub Actions 的出口 IP 是共用的，免費 API 偶爾會逾時或限流，稍等再試
     raise last
 
 

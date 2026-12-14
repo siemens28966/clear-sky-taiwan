@@ -17,13 +17,13 @@
   "sites": [
     { "name": "鳶峰",       "lat": 24.1180, "lon": 121.2810, "elev": 2750, "low_cloud_weight": 0.0, "obs": ["C0H990", "A0Z080"],
       "webcams": [ { "label": "鳶峰全天域", "youtube": "WPyTRZKGgNk", "method": "stars",
-                     "circle": [640, 385, 230], "stars_clear": 100, "stars_overcast": 25 } ] },
+                     "circle": [640, 385, 230], "stars_clear": 150, "stars_overcast": 60 } ] },
     { "name": "昆陽",       "lat": 24.1290, "lon": 121.2760, "elev": 3000, "low_cloud_weight": 0.0, "obs": ["C0H990", "A0Z080"] },
     { "name": "大雪山",     "lat": 24.2517, "lon": 120.9392, "elev": 2100, "low_cloud_weight": 0.3, "obs": ["C0FB20"] },
     { "name": "塔塔加",     "lat": 23.4875, "lon": 120.8895, "elev": 2610, "low_cloud_weight": 0.0, "obs": ["C0H9Z0"],
       "webcams": [ { "label": "鹿林天文台全天域", "proxy": true, "method": "stars",
                      "url": "https://www.lulin.ncu.edu.tw/static/weather/img/allsky.jpg", "max_age_min": 40,
-                     "circle": [1180, 840, 520], "stars_clear": 1000, "stars_overcast": 250 } ] },
+                     "circle": [1180, 840, 520], "stars_clear": 1500, "stars_overcast": 700 } ] },
     { "name": "陽明山鞍部", "lat": 25.1829, "lon": 121.5297, "elev": 836,  "low_cloud_weight": 1.0, "obs": ["466910"],
       "webcams": [ { "label": "二子坪", "proxy": true, "youtube": "d9KuXrPCWYU",
                      "hint": "這是陽明山國家公園管理處的二子坪停車場監視器，夜間主要看燈光周圍有沒有霧氣、天空看得到星星或雲，地面潮濕不代表現在有雲。" } ] }
