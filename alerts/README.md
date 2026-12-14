@@ -83,7 +83,7 @@ VS Code 裡也可以用預覽伺服器 `dashboard`（`.claude/launch.json`）。
 
 ## 排程執行（二選一）
 
-**A. GitHub Actions（不用開電腦）**：把專案推到 GitHub，在 Settings → Secrets and variables → Actions 新增 `NTFY_TOPIC`（必填）、`CWA_API_KEY`、`WINDY_API_KEY`（選填）。排程設定在 `.github/workflows/clear-sky-taiwan.yml`，預設每 2 小時一次。要放儀表板網頁（GitHub Pages）的話，免費帳號需要公開 repo；公開 repo 閒置 60 天後 GitHub 會停掉排程。
+**A. GitHub Actions（不用開電腦）**：把專案推到 GitHub，在 Settings → Secrets and variables → Actions 新增 `NTFY_TOPIC`（必填）、`CWA_API_KEY`、`WINDY_API_KEY`（選填）。排程設定在 `.github/workflows/clear-sky-taiwan.yml`，預設每 2 小時一次。要放儀表板網頁（GitHub Pages）的話，免費帳號需要公開 repo；要放儀表板網頁（GitHub Pages）的話，免費帳號需要公開 repo；公開 repo 閒置 60 天後 GitHub 會停掉排程。
 
 **B. 這台 Windows 電腦**（電腦要開著）：用工作排程器每 2 小時跑一次，動作填
 `python "<專案路徑>\alerts\watch.py"`，並在系統環境變數設定 `NTFY_TOPIC`。
@@ -106,3 +106,4 @@ VS Code 裡也可以用預覽伺服器 `dashboard`（`.claude/launch.json`）。
 
 - 最上方是「今晚各地點」總覽：每個地點一格，顯示晴朗／雲多／預報晴朗但即時資料不支持。
 - 其下是「未來一週夜間總覽」（8 個夜晚）。7Timer 只預報 3 天，第 4 天之後只剩 Open-Meteo 的模型（標 ¹），且預報越遠越不準，只能當作參考；推播仍用原本標準（至少 `min_sources` 個來源）。
+- 「全台衛星雲圖」：Himawari-9 紅外線重新投影成經緯度等距的台灣周邊圖（北緯 19–28.5°、東經 115–127°），疊上簡化的台灣輪廓和各地點（圓點顏色＝今晚判定）。灰階越亮雲頂越冷；貼地低雲、霧看不太出來。
