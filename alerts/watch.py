@@ -288,9 +288,52 @@ def moon_text(r):
     return f"無月光 {r['moonless']} 小時／暗夜 {len(r['hours'])} 小時（月相照明約 {il}%）"
 
 
-def build_message(site, r):
+KIND_TEXT = {"clear": "晴朗", "clear_again": "再次轉晴", "worse": "狀況轉差"}
+KIND_TITLE = {"clear": "預報晴朗", "clear_again": "再次轉晴", "worse": "狀況轉差"}
+KIND_ICON = {"clear": "🌌", "clear_again": "🌌", "worse": "⚠️"}
+
+
+def prev_entry(v):
+    """讀取上次通知的記錄。舊格式只存時間字串（代表當時通知的是晴朗）。"""
+    if v is None:
+        return None
+    if isinstance(v, str):
+        return {"status": "clear", "time": v, "count": 1}
+    return v
+
+
+def decide(r, veto, prev, conf, force=False):
+    """比對『上次通知時的狀態』與『現在的狀態』，回傳 (通知種類或 None, 原因)。
+    狀態只有兩種：clear（預報晴朗且即時資料沒有反對）／bad（其他）。
+      沒通知過 → 現在 clear：通知晴朗；現在 bad：不吵你
+      上次 clear → 現在 bad：通知轉差；現在 clear：不重複
+      上次 bad  → 現在 clear：通知再次轉晴
+    防呆：資料不足（來源失敗）不算轉差；預報剛好壓在門檻上來回跳動時，要明顯變差才算；每晚最多通知幾次。"""
+    clear = r["pass"] and not veto
+    last = None if (force or prev is None) else prev["status"]
+    if prev and prev["count"] >= conf.get("max_notifications_per_night", 6) and not force:
+        return None, None
+    if clear:
+        return (None, None) if last == "clear" else (("clear" if last is None else "clear_again"), None)
+    if last != "clear":
+        return None, None
+    if veto:
+        return "worse", veto
+    if r["n_groups"] < conf["min_sources"]:
+        return None, None  # 預報來源暫時抓不到，不是真的變差
+    if r["score"] > conf["min_vote_ratio"] - 0.2:
+        return None, None  # 只是在門檻附近跳動
+    return "worse", "多數預報來源改判雲量偏多"
+
+
+def build_message(site, r, kind="clear"):
     h0, h1 = r["hours"][0]["t"], r["hours"][-1]["t"] + HOUR
-    lines = [f"{r['label']:%m/%d} 夜 天文暗夜 {h0:%H:%M}–{h1:%H:%M}（{len(r['hours'])} 小時）",
+    lines = []
+    if kind == "worse":
+        lines += [f"原因：{r.get('why_bad')}", "先前通知過這晚晴朗，現況已經不同。", ""]
+    elif kind == "clear_again":
+        lines += ["先前通知後曾轉差，現在又轉晴。", ""]
+    lines += [f"{r['label']:%m/%d} 夜 天文暗夜 {h0:%H:%M}–{h1:%H:%M}（{len(r['hours'])} 小時）",
              f"各來源一致度 {round(r['score'] * 100)}%（{r['n_groups']} 個來源）", moon_text(r), ""]
     for g, per in r["groups"].items():
         lines.append(" ".join(f"{n} {round(p['mean'])}%{'✓' if p['ok'] else '✗'}" for n, p in per.items()))
@@ -464,41 +507,52 @@ def main():
             for g, per in r["groups"].items():
                 print("     " + " ".join(f"{n}:{round(p['mean'])}%{'✓' if p['ok'] else '✗'}" for n, p in per.items()))
             key = f"{site['name']}|{r['label']}"
-            if not r["pass"]:
-                continue
+            veto = None
             # 即時影像只對「快到或正在進行」的夜晚有意義；更遠的夜晚雲況還會變，不用現況否決
-            if r["hours"][0]["t"] - now <= timedelta(hours=conf.get("live", {}).get("veto_within_hours", 6)):
+            if r["pass"] and r["hours"][0]["t"] - now <= timedelta(hours=conf.get("live", {}).get("veto_within_hours", 6)):
                 if live_cache is None:
                     live_cache = live_checks(site, conf, now)
                 veto, notes, _ = live_cache
                 r["live"] = notes
                 r["veto"] = veto
                 if veto:
-                    print(f"  → 預報晴朗，但{veto}，這次不推播（下次執行會再檢查）")
-                    continue
-            if args.force or key not in state:
-                pending.append((site, r, key))
+                    print(f"  → 預報晴朗，但{veto}")
+            kind, why = decide(r, veto, prev_entry(state.get(key)), conf, args.force)
+            if kind:
+                r["why_bad"] = why
+                pending.append((site, r, key, kind))
+                print(f"  → 會通知：{KIND_TEXT[kind]}" + (f"（{why}）" if why else ""))
 
     if pending and not args.dry_run:
         if not topic:
-            sys.exit("找到晴朗的夜晚，但沒有設定環境變數 NTFY_TOPIC")
+            sys.exit("有需要通知的狀態變化，但沒有設定環境變數 NTFY_TOPIC")
         # 同一次執行的結果合併成一則通知，避免一次跳出一堆
+        kinds = {k for *_, k in pending}
         if len(pending) == 1:
-            site, r, _ = pending[0]
-            title = f"🌌 {site['name']} {r['label']:%m/%d} 夜預報晴朗"
-            body = build_message(site, r)
+            site, r, _, kind = pending[0]
+            title = f"{KIND_ICON[kind]} {site['name']} {r['label']:%m/%d} 夜{KIND_TITLE[kind]}"
+            body = build_message(site, r, kind)
         else:
-            title = f"🌌 {len(pending)} 個晴朗夜晚：" + "、".join(dict.fromkeys(s["name"] for s, _, _ in pending))
-            body = "\n\n".join(f"■ {s['name']}\n{build_message(s, r)}" for s, r, _ in pending)
-        best = any(r["moonless"] >= 4 and r["score"] >= 0.8 for _, r, _ in pending)
+            names = "、".join(dict.fromkeys(s["name"] for s, *_ in pending))
+            if len(kinds) == 1:
+                kind = next(iter(kinds))
+                title = f"{KIND_ICON[kind]} {len(pending)} 個夜晚{KIND_TITLE[kind]}：{names}"
+            else:
+                good = sum(k != "worse" for *_, k in pending)
+                title = f"星空狀況更新：{good} 個晴朗、{len(pending) - good} 個轉差（{names}）"
+            body = "\n\n".join(f"■ {s['name']}\n{build_message(s, r, k)}" for s, r, _, k in pending)
+        best = any(k != "worse" and r["moonless"] >= 4 and r["score"] >= 0.8 for _, r, _, k in pending)
+        only_worse = kinds == {"worse"}
         ntfy_send(conf["ntfy_server"], topic, title, body, 4 if best else 3,
-                  ("stars", "milky_way") if best else ("stars",))
-        for _, _, key in pending:
-            state[key] = now.isoformat(timespec="minutes")
+                  ("warning",) if only_worse else (("stars", "milky_way") if best else ("stars",)))
+        for _, r, key, kind in pending:
+            old = prev_entry(state.get(key))
+            state[key] = {"status": "bad" if kind == "worse" else "clear", "time": now.isoformat(timespec="minutes"),
+                          "count": (old["count"] if old else 0) + 1}
         sent = len(pending)
-        print(f"→ 已推播 1 則通知（涵蓋 {sent} 個晴朗夜晚）")
+        print(f"→ 已推播 1 則通知（涵蓋 {sent} 個夜晚的狀態）")
     elif pending:
-        print(f"（dry-run）有 {len(pending)} 個晴朗夜晚會推播")
+        print(f"（dry-run）有 {len(pending)} 個夜晚的狀態需要通知")
 
     if args.dashboard:
         import dashboard
@@ -506,7 +560,7 @@ def main():
 
     if not args.dry_run:
         cutoff = (now - timedelta(days=5)).isoformat()
-        state = {k: v for k, v in state.items() if v >= cutoff}
+        state = {k: v for k, v in state.items() if prev_entry(v)["time"] >= cutoff}
         save_state(state_path, state)
     print(f"完成：推播 {sent} 則")
 
