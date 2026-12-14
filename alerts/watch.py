@@ -236,11 +236,13 @@ SOURCES = {"open_meteo": src_open_meteo, "seven_timer": src_seven_timer, "cwa": 
 
 
 def dark_nights(site, now, horizon_h):
-    """找出未來 horizon_h 小時內的天文暗夜（太陽仰角 < -18°），依「傍晚日期」分成一晚一晚。"""
+    """找出天文暗夜（太陽仰角 < -18°），依「傍晚日期」分成一晚一晚。
+    開始時間落在未來 horizon_h 小時內的夜晚都納入，而且一律取「整晚」，不會只看被窗口切掉的前幾個小時
+    （否則一晚剛進入窗口時，只憑開頭 2 小時就可能發出通知）。已經開始的夜晚只取還沒過去的部分。"""
     nights = {}
     t = now.replace(minute=0, second=0, microsecond=0)
     end = now + timedelta(hours=horizon_h)
-    while t < end:
+    while t < end + timedelta(hours=16):  # 多掃 16 小時，涵蓋最後一晚的後半夜
         mid = t + timedelta(minutes=30)
         if mid > now:
             sun_alt, moon_alt, illum = sky_at(mid, site["lat"], site["lon"])
@@ -248,7 +250,7 @@ def dark_nights(site, now, horizon_h):
                 label = (mid - timedelta(hours=12)).date()
                 nights.setdefault(label, []).append({"t": t, "moon_up": moon_alt > -0.5, "illum": illum})
         t += HOUR
-    return nights
+    return {k: v for k, v in nights.items() if v[0]["t"] < end}
 
 
 def evaluate(site, nights, groups, conf):
