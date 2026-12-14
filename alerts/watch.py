@@ -127,14 +127,26 @@ def fill(series, start, end, val):
 MODEL_LABEL = {"ecmwf_ifs025": "ECMWF", "gfs_seamless": "GFS", "icon_seamless": "ICON", "jma_seamless": "JMA"}
 
 
+_OM_HOURLY = {}  # 站名 → Open-Meteo 逐時資料（prefetch_open_meteo 一次抓完所有地點）
+
+
+def prefetch_open_meteo(sites, models):
+    """所有地點合併成一次請求。GitHub Actions 的出口 IP 是共用的，免費 API 對單一 IP 有限額，
+    每個地點各打一次很容易被限流或逾時。"""
+    d = http_json("GET", "https://api.open-meteo.com/v1/forecast", params={
+        "latitude": ",".join(str(s["lat"]) for s in sites), "longitude": ",".join(str(s["lon"]) for s in sites),
+        "hourly": "cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high",
+        "models": ",".join(models), "timezone": "Asia/Taipei", "forecast_days": 3})
+    for site, one in zip(sites, d if isinstance(d, list) else [d]):
+        _OM_HOURLY[site["name"]] = one["hourly"]
+
+
 def src_open_meteo(site, cfg):
     models = cfg["models"]
-    d = http_json("GET", "https://api.open-meteo.com/v1/forecast", params={
-        "latitude": site["lat"], "longitude": site["lon"],
-        "hourly": "cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high",
-        "models": ",".join(models), "timezone": "Asia/Taipei", "forecast_days": 3,
-    })
-    h = d["hourly"]
+    h = _OM_HOURLY.get(site["name"])
+    if h is None:  # 沒預抓到（或預抓失敗）就單獨抓這個地點
+        prefetch_open_meteo([site], models)
+        h = _OM_HOURLY[site["name"]]
     times = [datetime.fromisoformat(t).replace(tzinfo=TZ) for t in h["time"]]
     out = {}
     for m in models:
@@ -407,6 +419,15 @@ def main():
     sent = 0
     pending = []
     report = []  # 給儀表板用：每個地點的完整結果
+
+    om = conf["sources"].get("open_meteo", {})
+    if om.get("enabled"):
+        try:
+            prefetch_open_meteo(conf["sites"], om["models"])
+        except Exception as e:  # noqa: BLE001 — 失敗就讓各地點稍後各自再試
+            print(f"[警告] Open-Meteo 批次請求失敗，改為逐站請求：{e}")
+    if conf.get("live", {}).get("satellite"):
+        live.prefetch_air_temps(conf["sites"])
 
     for site in conf["sites"]:
         print(f"== {site['name']} ==")

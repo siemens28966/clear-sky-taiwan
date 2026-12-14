@@ -86,8 +86,26 @@ def satellite_check(site, air_temp_c, now_utc=None, box=2, cold_margin=8.0):
     return {"ok": False, "why": f"抓不到衛星圖塊：{last_err}"}
 
 
+_air_cache = {}
+
+
+def prefetch_air_temps(sites):
+    """所有地點的目前氣溫合併成一次請求；失敗就略過，air_temp() 會再逐站補抓。"""
+    try:
+        d = _get("https://api.open-meteo.com/v1/forecast", params={
+            "latitude": ",".join(str(s["lat"]) for s in sites), "longitude": ",".join(str(s["lon"]) for s in sites),
+            "elevation": ",".join(str(s.get("elev", 0)) for s in sites), "current": "temperature_2m",
+            "timezone": "Asia/Taipei"}).json()
+        for site, one in zip(sites, d if isinstance(d, list) else [d]):
+            _air_cache[site["name"]] = one["current"]["temperature_2m"]
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def air_temp(site):
     """目前氣溫（Open-Meteo，依地點海拔修正）。"""
+    if site["name"] in _air_cache:
+        return _air_cache[site["name"]]
     last = None
     for _ in range(3):
         try:
