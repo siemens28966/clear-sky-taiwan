@@ -13,6 +13,15 @@ import live
 GOOD, WARN, BAD, MUTE = "#3ecf8e", "#f5a524", "#ef6461", "#8b93a7"
 
 
+def _ago(dt, label="", stale_min=None):
+    """帶時間戳的 <span>；瀏覽器端的 script 會把它改成「HH:MM（N 分鐘前）」並持續更新。沒有 script 時顯示靜態時間。"""
+    if dt is None:
+        return ""
+    st = f' data-stale="{stale_min}"' if stale_min else ""
+    return (f'<span class="ago" data-ts="{int(dt.timestamp())}" data-label="{h(label)}"{st}>'
+            f'{h(label)}{dt:%H:%M}</span>')
+
+
 def _moon_text(r):
     il = round(r["illum"] * 100)
     if r["moonless"] >= len(r["hours"]):
@@ -87,7 +96,7 @@ def _sat_block(sat, idx, outdir, site):
     crop.save(outdir / "img" / name)
     state = ('<span class="badge" style="background:%s">有中高雲</span>' % BAD) if sat["cloudy"] \
         else ('<span class="badge" style="background:%s">未見中高雲</span>' % GOOD)
-    txt = (f'{sat["time"]:%H:%M}（{sat["age_min"]} 分鐘前），周圍約 10 公里 {round(sat["frac"] * 100)}% 的範圍有比氣溫'
+    txt = (f'衛星圖時間 {sat["time"]:%H:%M}，周圍約 10 公里 {round(sat["frac"] * 100)}% 的範圍有比氣溫'
            f'（{sat["air"]:.0f}°C）冷很多的雲頂，最冷 {sat["min_bt"]:.0f}°C。')
     return (f'<div class="live-row"><div class="sat"><img src="img/{name}" alt="{h(site["name"])} 衛星雲圖裁切" '
             f'width="240" loading="lazy"></div><div><b>衛星</b> {state}<br><span class="muted">{h(txt)}'
@@ -136,11 +145,18 @@ def _cam_block(cams, idx, outdir, site, now, hotlink=True):
             verdict = f'<span class="muted">{h(res.get("why", ""))}</span>'
         else:
             col = {"clear": GOOD, "partly": WARN, "overcast": BAD, "fog": BAD}.get(res["state"], MUTE)
-            verdict = f'<span class="badge" style="background:{col}">{h(res["state"])}</span> {h(res.get("note", ""))}'
-        when = "即時畫面，每分鐘自動更新" if hotlink else f"擷取於 {now:%H:%M}"
-        out.append(f'<figure class="cam">{img_html}<figcaption><b>{h(cam["label"])}</b>{h(proxy)} · '
+            word = {"clear": "晴朗", "partly": "部分有雲", "overcast": "雲多", "fog": "霧", "dark": "天還沒黑"}.get(res["state"], res["state"])
+            verdict = f'<span class="badge" style="background:{col}">{h(word)}</span> {h(res.get("note", ""))}'
+        when = "上圖是即時畫面（每分鐘自動更新）" if hotlink else f"擷取於 {now:%H:%M}"
+        checked = res.get("checked_at") if isinstance(res, dict) else None
+        frame = res.get("frame_time") if isinstance(res, dict) else None
+        ft = f'（影像檔時間 {frame:%H:%M}）' if frame else ""
+        out.append(f'<figure class="cam">{img_html}<div class="muted frametime"></div><figcaption><b>{h(cam["label"])}</b>{h(proxy)} · '
                    f'{when} · <a href="{h(src)}" target="_blank" rel="noopener">開啟即時來源</a>'
-                   f'<br><span class="muted">判定（{now:%H:%M}）：</span>{verdict}</figcaption></figure>')
+                   f'<br><span class="muted">{"判定所用畫面：" if checked else "判定："}</span>{_ago(checked, "", 45)}{h(ft)}'
+                   f'<span class="muted">{"　→　" if checked else ""}</span>{verdict}'
+                   f'<span class="stalenote" hidden></span>'
+                   f'</figcaption></figure>')
     return f'<div class="cams">{"".join(out)}</div>' if out else ""
 
 
@@ -180,6 +196,10 @@ main{max-width:1280px;margin:0 auto;padding:12px 20px 40px;display:grid;grid-tem
 .cam figcaption{font-size:13px;color:#aab1c5;margin-top:4px}
 .muted{color:#8b93a7;font-size:13px}
 .wide{grid-column:1/-1}
+.ago.stale{color:#f5a524;font-weight:600}
+.stalenote{display:block;color:#f5a524;font-size:12px;margin-top:2px}
+.stalenote[hidden]{display:none}
+.frametime{font-size:12px;margin-top:2px}
 .tabs{display:flex;gap:8px;margin:6px 0}
 .tab{background:#0f1525;color:#aab1c5;border:1px solid #2c3550;border-radius:999px;padding:6px 14px;font-size:13px;cursor:pointer}
 .tab.on{background:#1c2a52;color:#fff;border-color:#4a6ad8}
@@ -295,7 +315,8 @@ def _tonight(report, now):
     night = f"{label:%m/%d} 夜" if label else "今晚"
     ok = sum(1 for e in report if _verdict(e)[0] == "適合拍攝")
     head = f"{ok} 個地點適合拍攝" if ok else "目前沒有適合拍攝的地點"
-    return (f'<section class="wide top"><h2>{night}總覽 <span class="sumhead">{head}</span></h2>'
+    return (f'<section class="wide top"><h2>{night}總覽 <span class="sumhead">{head}</span> '
+            f'<span class="sumhead">判定時間 {_ago(now, "", 150)}</span></h2>'
             f'<div class="tiles">{"".join(tiles)}</div></section>')
 
 
@@ -389,7 +410,7 @@ def _taiwan_sat_block(sat, report, outdir, stats=None):
                      f'<span class="muted">（高雲 {tw["high"]}%、中雲 {tw["mid"]}%；範圍為台灣本島向外約 12 公里）</span></div>'
                      f'<table class="sitecloud"><thead><tr><th>地點</th><th>周圍 25 公里的衛星雲量</th><th></th></tr></thead>'
                      f'<tbody>{"".join(rows)}</tbody></table></div>')
-    txt = (f'{sat["time"]:%H:%M}（{sat["age_min"]} 分鐘前）Himawari-9 第 13 頻道（10.4µm 紅外線），約 1.6 公里／像素。'
+    txt = (f'衛星圖時間 {_ago(sat["time"], "", 120)}，Himawari-9 第 13 頻道（10.4µm 紅外線），約 1.6 公里／像素。'
            f'<b>紅外線圖</b>：看的是溫度，不是可見光；越亮＝越冷＝雲頂越高，黃、青色是 -30°C 以下的高雲。'
            f'<b>雲分類圖</b>：白＝高雲（&lt; -30°C）、藍＝中雲（-30～-10°C）。'
            f'黃色線是海岸線（Natural Earth 10m），圓點顏色對應各地點今晚的判定。'
@@ -443,7 +464,7 @@ def render(report, conf, now, outdir, tw_sat=None, tw_stats=None):
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>星空天氣儀表板</title><style>{CSS}</style></head>
 <body><header><h1>星空天氣儀表板</h1>
-<div class="sub">更新於 {now:%Y-%m-%d %H:%M}（台灣時間）· 預報來源：{h(src_names)}</div></header>
+<div class="sub">判定與資料更新於 {now:%Y-%m-%d} {_ago(now, "", 150)}（台灣時間，約每 2 小時重算一次；攝影機畫面是即時的，判定不是）· 預報來源：{h(src_names)}</div></header>
 <main>{_tonight(report, now)}{_taiwan_sat_block(tw_sat, report, outdir, tw_stats)}{_outlook_table(report)}{"".join(cards)}</main>
 <footer>預報是模型輸出，山區雲況本來就難預測；「即時」資料（衛星約 20–30 分鐘延遲、測站每 10–60 分鐘更新、
 攝影機畫面為擷取當下的一張）只用來否決預報，不能保證晴朗。標示「代用」的測站或影像不在拍攝地點本地。
@@ -462,6 +483,23 @@ document.querySelectorAll(".tab").forEach(function (b) {{
     document.querySelectorAll(".satimg").forEach(function (im) {{ im.hidden = im.dataset.k !== b.dataset.show; }});
   }});
 }});
+function fmtAgo(el) {{
+  var ts = +el.dataset.ts * 1000, d = new Date(ts), m = Math.round((Date.now() - ts) / 60000);
+  var hh = ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
+  var ago = m < 1 ? "剛剛" : m < 90 ? m + " 分鐘前" : (m / 60).toFixed(1) + " 小時前";
+  el.textContent = (el.dataset.label || "") + hh + "（" + ago + "）";
+  var stale = el.dataset.stale && m > +el.dataset.stale;
+  el.classList.toggle("stale", !!stale);
+  var fig = el.closest("figure.cam");
+  if (fig) {{ var n = fig.querySelector(".stalenote"); if (n) {{ n.hidden = !stale; n.textContent = "⚠ 這個判定是 " + ago + " 的畫面，上方即時畫面可能已經不同；判定約每 2 小時更新一次。"; }} }}
+}}
+function tickAgo() {{ document.querySelectorAll(".ago").forEach(fmtAgo); }}
+tickAgo(); setInterval(tickAgo, 30000);
+function stampFrame(im) {{
+  var t = im.parentNode.querySelector(".frametime"), d = new Date();
+  if (t) t.textContent = "上圖載入於 " + ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2) + ":" + ("0" + d.getSeconds()).slice(-2) + "（畫面本身的時間以影像上的時間為準）";
+}}
+document.querySelectorAll("img.live").forEach(function (im) {{ im.addEventListener("load", function () {{ stampFrame(im); }}); if (im.complete) stampFrame(im); }});
 function failed(im) {{
   var d = document.createElement("div"); d.className = "muted";
   d.textContent = "畫面暫時載入不了，請開啟即時來源"; im.replaceWith(d);

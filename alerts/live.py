@@ -352,12 +352,17 @@ def stars_check(cam, dark):
         if age > cam["max_age_min"]:
             return {"ok": False, "why": f"{cam['label']} 影像已 {round(age)} 分鐘沒更新"}
     im = Image.open(io.BytesIO(r.content))
+    frame_time = None
+    if r.headers.get("Last-Modified"):  # 影像檔本身的更新時間（有些來源不提供）
+        from email.utils import parsedate_to_datetime
+        frame_time = parsedate_to_datetime(r.headers["Last-Modified"]).astimezone(timezone(timedelta(hours=8)))
     n = count_stars(im, tuple(cam.get("circle", (640, 385, 230))))
     clear_n, over_n = cam.get("stars_clear", 100), cam.get("stars_overcast", 25)
     state = "clear" if n >= clear_n else ("partly" if n >= over_n else "overcast")
     return {"ok": True, "state": state, "stars": n, "cloud_pct": None,
             "note": f"數到 {n} 顆星（≥{clear_n} 晴朗、<{over_n} 雲太多）",
-            "label": cam["label"], "proxy": bool(cam.get("proxy"))}
+            "label": cam["label"], "proxy": bool(cam.get("proxy")),
+            "checked_at": datetime.now(timezone(timedelta(hours=8))), "frame_time": frame_time}
 
 
 def webcam_check(cam, dark=True, model="claude-haiku-5-5"):
@@ -382,7 +387,8 @@ def webcam_check(cam, dark=True, model="claude-haiku-5-5"):
     resp.raise_for_status()
     text = resp.json()["content"][0]["text"]
     out = json.loads(text[text.index("{"):text.rindex("}") + 1])
-    out.update(ok=True, label=cam["label"], proxy=bool(cam.get("proxy")))
+    out.update(ok=True, label=cam["label"], proxy=bool(cam.get("proxy")),
+               checked_at=datetime.now(timezone(timedelta(hours=8))))
     return out
 
 
