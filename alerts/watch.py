@@ -554,7 +554,7 @@ def main():
             if kind:
                 r["why_bad"] = why
                 pending.append((site, r, key, kind))
-                print(f"  → 會通知：{KIND_TEXT[kind]}" + (f"（{why}）" if why else ""))
+                print(f"  → 會通知：{r['label']:%m/%d} 夜{KIND_TEXT[kind]}" + (f"（{why}）" if why else ""))
 
     if pending and not args.dry_run:
         if not topic:
