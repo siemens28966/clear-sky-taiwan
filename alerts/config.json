@@ -6,7 +6,7 @@
   "min_vote_ratio": 0.6,
   "min_sources": 2,
   "horizon_hours": 40,
-  "confirm_checks": 2,
+  "confirm_checks": 1,
   "confirm_window_min": 100,
   "outlook_hours": 192,
   "live": {
