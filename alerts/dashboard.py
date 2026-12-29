@@ -4,6 +4,7 @@
 由 watch.py --dashboard 呼叫。
 """
 import io
+import math
 from datetime import timedelta
 from html import escape as h
 from pathlib import Path
@@ -378,19 +379,26 @@ def _taiwan_sat_block(sat, report, outdir, stats=None):
         col = MUTE if n is None else (GOOD if n["pass"] and not n.get("veto") else WARN if n["pass"] else BAD)
         x, y = X(st["lon"]), Y(st["lat"])
         out.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" fill="{col}" stroke="#000" stroke-width="1.5"/>')
-    # 標籤（避開重疊：鳶峰／昆陽幾乎同一點，合併成一個標籤）
-    seen = {}
+    # 標籤（避開重疊：相距約 8 公里內的地點合併成一個標籤，例如鳶峰／昆陽、冷水坑／鞍部）
+    groups = []
     for e in report:
         st = e["site"]
-        key = (round(st["lat"], 1), round(st["lon"], 1))
-        seen.setdefault(key, []).append(st["name"])
-    for (la, lo), names in seen.items():
-        real = next(e["site"] for e in report if e["site"]["name"] == names[0])
-        x, y = X(real["lon"]), Y(real["lat"])
-        left = names[0] in ("大雪山", "塔塔加")
-        out.append(f'<text x="{x + (-9 if left else 9):.1f}" y="{y + 4:.1f}" fill="#fff" font-size="14" font-weight="600" '
+        for g in groups:
+            if math.hypot(st["lat"] - g[0]["lat"], st["lon"] - g[0]["lon"]) < 0.08:
+                g.append(st)
+                break
+        else:
+            groups.append([st])
+    for g in groups:
+        name = g[0]["name"]
+        for st in g[1:]:
+            name += "／" + st["name"].removeprefix("陽明山" if name.startswith("陽明山") else "")
+        x, y = X(g[0]["lon"]), Y(g[0]["lat"])
+        left = g[0]["name"] in ("大雪山", "塔塔加")
+        dy = {"福壽山": -1, "鳶峰": 13}.get(g[0]["name"], 4)  # 福壽山和鳶峰南北很近，一個往上、一個往下
+        out.append(f'<text x="{x + (-9 if left else 9):.1f}" y="{y + dy:.1f}" fill="#fff" font-size="14" font-weight="600" '
                    f'text-anchor="{"end" if left else "start"}" stroke="#000" stroke-width="3" paint-order="stroke">'
-                   f'{h("／".join(names))}</text>')
+                   f'{h(name)}</text>')
     out.append("</svg>")
     # ---- 雲量數字
     stat_html = ""

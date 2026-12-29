@@ -345,7 +345,12 @@ def stars_check(cam, dark):
     if not dark:
         return {"ok": True, "state": "dark", "cloud_pct": None, "note": "天還沒黑，星星法無法判斷",
                 "label": cam["label"], "proxy": bool(cam.get("proxy"))}
-    r = _get(cam_url(cam), headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        r = _get(cam_url(cam), headers={"User-Agent": "Mozilla/5.0"})
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code == 404:  # 直播重開會換新的影片 ID
+            return {"ok": False, "why": f"{cam['label']} 的直播網址已失效（可能重開了新直播），不列入判斷"}
+        raise
     if cam.get("max_age_min") and r.headers.get("Last-Modified"):  # 影像沒在更新（相機當機）就不要用
         from email.utils import parsedate_to_datetime
         age = (datetime.now(timezone.utc) - parsedate_to_datetime(r.headers["Last-Modified"])).total_seconds() / 60
@@ -356,7 +361,12 @@ def stars_check(cam, dark):
     if r.headers.get("Last-Modified"):  # 影像檔本身的更新時間（有些來源不提供）
         from email.utils import parsedate_to_datetime
         frame_time = parsedate_to_datetime(r.headers["Last-Modified"]).astimezone(timezone(timedelta(hours=8)))
-    n = count_stars(im, tuple(cam.get("circle", (640, 385, 230))))
+    circle = tuple(cam.get("circle", (640, 385, 230)))
+    cx, cy, rad = circle
+    # 整片全黑＝相機沒訊號。不能當成「0 顆星＝滿天雲」，否則會誤否決預報。
+    if im.convert("L").crop((cx - rad, cy - rad, cx + rad, cy + rad)).getextrema()[1] < 40:
+        return {"ok": False, "why": f"{cam['label']} 畫面是黑的（相機沒有訊號），不列入判斷"}
+    n = count_stars(im, circle)
     clear_n, over_n = cam.get("stars_clear", 100), cam.get("stars_overcast", 25)
     state = "clear" if n >= clear_n else ("partly" if n >= over_n else "overcast")
     return {"ok": True, "state": state, "stars": n, "cloud_pct": None,

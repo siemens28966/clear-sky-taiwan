@@ -19,14 +19,20 @@
   "dashboard": { "hotlink_cams": true, "_說明": "true = 網頁直接嵌入攝影機原始來源（不轉存別人的影像，適合公開）；false = 存成圖檔放在 img/，只適合自己用" },
   "sites": [
     { "name": "鳶峰",       "lat": 24.1180, "lon": 121.2810, "elev": 2750, "low_cloud_weight": 0.0, "obs": ["C0H990", "A0Z080"],
-      "webcams": [ { "label": "鳶峰全天域", "youtube": "WPyTRZKGgNk", "method": "stars",
+      "webcams": [ { "label": "鳶峰全天域", "youtube": "qbmlDcWxGfU", "method": "stars",
                      "circle": [640, 385, 230], "stars_clear": 150, "stars_overcast": 60 } ] },
     { "name": "昆陽",       "lat": 24.1290, "lon": 121.2760, "elev": 3000, "low_cloud_weight": 0.0, "obs": ["C0H990", "A0Z080"] },
     { "name": "大雪山",     "lat": 24.2448, "lon": 120.975, "elev": 2100, "low_cloud_weight": 0.3, "obs": ["C0FB20"] },
+    { "name": "福壽山",     "lat": 24.2459, "lon": 121.2460, "elev": 2230, "low_cloud_weight": 0.3, "obs": ["C2F860"],
+      "webcams": [ { "label": "福壽山全天域", "youtube": "WTCz6WG6BZQ", "method": "stars",
+                     "circle": [630, 360, 220], "stars_clear": 150, "stars_overcast": 25 } ] },
     { "name": "塔塔加",     "lat": 23.4875, "lon": 120.8895, "elev": 2610, "low_cloud_weight": 0.0, "obs": ["C0H9Z0"],
       "webcams": [ { "label": "鹿林天文台全天域", "proxy": true, "method": "stars",
                      "url": "https://www.lulin.ncu.edu.tw/static/weather/img/allsky.jpg", "max_age_min": 40,
                      "circle": [1180, 840, 520], "stars_clear": 1500, "stars_overcast": 700 } ] },
+    { "name": "陽明山冷水坑", "lat": 25.1656, "lon": 121.5639, "elev": 750, "low_cloud_weight": 1.0, "obs": ["466930", "466910"],
+      "webcams": [ { "label": "冷水坑全天域", "youtube": "8xTVZ-ehvyU", "method": "stars",
+                     "circle": [617, 400, 240], "stars_clear": 60, "stars_overcast": 12 } ] },
     { "name": "陽明山鞍部", "lat": 25.1829, "lon": 121.5297, "elev": 836,  "low_cloud_weight": 1.0, "obs": ["466910"],
       "webcams": [ { "label": "二子坪", "proxy": true, "youtube": "d9KuXrPCWYU",
                      "hint": "這是陽明山國家公園管理處的二子坪停車場監視器，夜間主要看燈光周圍有沒有霧氣、天空看得到星星或雲，地面潮濕不代表現在有雲。" } ] }
@@ -35,7 +41,7 @@
     "open_meteo": { "enabled": true, "forecast_days": 9, "models": ["ecmwf_ifs025", "gfs_seamless", "icon_seamless", "jma_seamless"] },
     "seven_timer": { "enabled": true },
     "cwa":   { "enabled": true, "dataset": "F-D0047-089", "_說明": "需要環境變數 CWA_API_KEY（免費申請）；沒設就自動略過",
-               "townships": { "鳶峰": "仁愛鄉", "昆陽": "仁愛鄉", "大雪山": "和平區", "塔塔加": "信義鄉", "陽明山鞍部": "北投區" } },
+               "townships": { "鳶峰": "仁愛鄉", "昆陽": "仁愛鄉", "大雪山": "和平區", "福壽山": "和平區", "塔塔加": "信義鄉", "陽明山冷水坑": "士林區", "陽明山鞍部": "北投區" } },
     "windy": { "enabled": true, "models": ["gfs"], "_說明": "需要環境變數 WINDY_API_KEY（Point Forecast API）；沒設就自動略過" }
   }
 }
