@@ -24,6 +24,7 @@ from pathlib import Path
 
 import requests
 
+import history  # 預報與實況紀錄（同資料夾的 history.py）
 import live  # 即時影像：衛星與攝影機（同資料夾的 live.py）
 
 TZ = timezone(timedelta(hours=8))  # 台灣固定 UTC+8，不用 zoneinfo（Windows 可能沒裝 tzdata）
@@ -459,6 +460,7 @@ def main():
     ap.add_argument("--test-notify", action="store_true")
     ap.add_argument("--dashboard", nargs="?", const=str(HERE / "dashboard"), metavar="DIR",
                     help="額外產生儀表板網頁（預設輸出到 alerts/dashboard/）")
+    ap.add_argument("--history", metavar="DIR", help="把這次的預報與實況追加到 DIR 裡的 CSV（--dry-run 時也會寫）")
     args = ap.parse_args()
 
     env_file = HERE / ".env"  # 本機用：放 NTFY_TOPIC=... 等，已加入 .gitignore；已有的環境變數優先
@@ -510,7 +512,8 @@ def main():
             groups.update(got)
 
         nights = dark_nights(site, now, conf["horizon_hours"])
-        live_cache = live_checks(site, conf, now) if args.dashboard else None  # 儀表板要顯示每個地點的現況
+        # 儀表板和紀錄檔都需要每個地點的現況，不只預報晴朗的地點
+        live_cache = live_checks(site, conf, now) if args.dashboard or args.history else None
         results = evaluate(site, nights, groups, conf)
         outlook = None
         if args.dashboard:
@@ -555,6 +558,12 @@ def main():
                 r["why_bad"] = why
                 pending.append((site, r, key, kind))
                 print(f"  → 會通知：{r['label']:%m/%d} 夜{KIND_TEXT[kind]}" + (f"（{why}）" if why else ""))
+        if args.history:
+            try:
+                history.record(args.history, now, site, groups, results, live_cache[2] if live_cache else None,
+                               sky_at(now, site["lat"], site["lon"]))
+            except Exception as e:  # noqa: BLE001 — 紀錄失敗不能擋住通知
+                print(f"  [警告] 寫紀錄失敗：{e}")
 
     if pending and not args.dry_run:
         if not topic:

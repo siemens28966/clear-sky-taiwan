@@ -6,7 +6,7 @@
 - 儀表板：https://siemens28966.github.io/clear-sky-taiwan/
 - 程式碼：https://github.com/siemens28966/clear-sky-taiwan
 - 檔案：`watch.py`（主程式、預報、判斷、通知）、`live.py`（衛星、測站、攝影機）、`dashboard.py`（網頁）、
-  `config.json`（設定）、`coast_taiwan.json`（海岸線）
+  `history.py`（預報與實況紀錄）、  `config.json`（設定）、`coast_taiwan.json`（海岸線）
 
 ## 運作方式
 
@@ -99,11 +99,21 @@ python alerts/watch.py --dashboard             # 正式執行（推播）並同�
 - 攝影機畫面是嵌入原始來源，不另外存檔重新散佈。
 - VS Code 裡可用預覽伺服器 `dashboard`（`.claude/launch.json`）。
 
+## 預報與實況紀錄
+
+雲端每次執行都追加到 repo 的 **`data` 分支**（https://github.com/siemens28966/clear-sky-taiwan/tree/data ），一個月兩個 CSV，Excel 可直接打開：
+
+- `forecast-YYYY-MM.csv`：每個地點、每個 40 小時內的夜晚，當下各來源的預報平均雲量、是否預報晴朗、即時否決原因。`幾小時後開始` 是預報提前量，0 表示那一晚已經開始（雲量只算剩下的時段）。
+- `observed-YYYY-MM.csv`：每個地點當下的衛星冷雲比例、測站天氣、相機判定與星星數，以及這一小時各來源的預報雲量。
+- 比對方法：用「地點＋夜晚」把 forecast 的預報，對上同一晚 `天色夠暗`＝1 的 observed。
+- 限制：實況是由衛星、測站、相機推斷的；沒有相機的地點只有衛星和測站。GitHub 排程大約 4–11 小時一次，有些夜晚可能整晚沒有取樣。
+- 本機也能寫：`python alerts/watch.py --history <目錄>`（`--dry-run` 時也會寫）。
+
 ## 部署
 
 **GitHub Actions（現在採用）**：`.github/workflows/clear-sky-taiwan.yml`，排定每 30 分鐘（每小時的 17、47 分）執行一次，也可手動觸發。
 **實際上 GitHub 的排程大約 4–11 小時才跑一次**（2026-12 下旬實測）。
-流程：執行 `watch.py --dashboard` → 把 `state.json` 存進 Actions 快取（跨次執行去重）→ 部署 `alerts/dashboard` 到 GitHub Pages。
+流程：取出 `data` 分支 → 執行 `watch.py --dashboard --history` → 把紀錄推回 `data` 分支 → 把 `state.json` 存進 Actions 快取（跨次執行去重）→ 部署 `alerts/dashboard` 到 GitHub Pages。
 - Settings → Secrets and variables → Actions：`NTFY_TOPIC`（必填）、`CWA_API_KEY`、`WINDY_API_KEY`（選填）。
 - Settings → Pages → Source 選 GitHub Actions。免費帳號要放 Pages 需要公開 repo。
 - **公開 repo 閒置 60 天，GitHub 會自動停掉排程**；到 Actions 頁面手動重新啟用即可。

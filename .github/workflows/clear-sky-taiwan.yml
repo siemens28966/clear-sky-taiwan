@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
+      contents: write   # 只用來把預報與實況紀錄推到 data 分支
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,12 +29,35 @@ jobs:
           key: alert-state-${{ github.run_id }}
           restore-keys: alert-state-
 
+      # 預報與實況紀錄放在獨立的 data 分支，不混進程式碼。紀錄出問題不能擋住通知，所以都 continue-on-error
+      - name: 取出紀錄分支
+        continue-on-error: true
+        run: |
+          if git ls-remote --exit-code --heads origin data >/dev/null; then
+            git fetch --depth=1 origin data
+            git worktree add --detach ../history FETCH_HEAD
+          else
+            git worktree add --detach ../history
+            git -C ../history checkout --orphan data
+            git -C ../history rm -rfq .
+          fi
+
       # 推播（有晴朗夜晚才會發）並同時產生儀表板網頁
-      - run: python alerts/watch.py --dashboard alerts/dashboard
+      - run: python alerts/watch.py --dashboard alerts/dashboard --history ../history
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           CWA_API_KEY: ${{ secrets.CWA_API_KEY }}
           WINDY_API_KEY: ${{ secrets.WINDY_API_KEY }}
+
+      - name: 存紀錄
+        continue-on-error: true
+        run: |
+          cd ../history
+          git add -A
+          git diff --cached --quiet && exit 0
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "record $(date -u +%FT%TZ)"
+          git push -q origin HEAD:data
 
       - uses: actions/upload-pages-artifact@v3
         with:
