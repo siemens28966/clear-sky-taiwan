@@ -10,7 +10,7 @@
   "confirm_window_min": 100,
   "outlook_hours": 192,
   "live": {
-    "_說明": "即時檢查只用來否決預報：衛星（Himawari-9 紅外線，免 key）、氣象署即時測站（obs，免 key）、攝影機（method=stars 本機數星星免 key；否則需 ANTHROPIC_API_KEY）。只套用在 veto_within_hours 小時內開始的夜晚。",
+    "_說明": "即時檢查用來否決預報（相機判定晴朗另外會發「實拍晴朗」通知）：衛星（Himawari-9 紅外線，免 key）、氣象署即時測站（obs，免 key）、攝影機（method=stars 本機數星星免 key；否則需 ANTHROPIC_API_KEY）。只套用在 veto_within_hours 小時內開始的夜晚。",
     "satellite": true,
     "obs": true,
     "cold_margin": 6,

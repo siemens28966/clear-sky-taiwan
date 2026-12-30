@@ -293,9 +293,9 @@ def moon_text(r):
     return f"無月光 {r['moonless']} 小時／暗夜 {len(r['hours'])} 小時（月相照明約 {il}%）"
 
 
-KIND_TEXT = {"clear": "晴朗", "clear_again": "再次轉晴", "worse": "狀況轉差"}
-KIND_TITLE = {"clear": "預報晴朗", "clear_again": "再次轉晴", "worse": "狀況轉差"}
-KIND_ICON = {"clear": "🌌", "clear_again": "🌌", "worse": "⚠️"}
+KIND_TEXT = {"clear": "晴朗", "clear_again": "再次轉晴", "worse": "狀況轉差", "cam_clear": "實拍晴朗"}
+KIND_TITLE = {"clear": "預報晴朗", "clear_again": "再次轉晴", "worse": "狀況轉差", "cam_clear": "實拍晴朗"}
+KIND_ICON = {"clear": "🌌", "clear_again": "🌌", "worse": "⚠️", "cam_clear": "🌌"}
 
 
 def prev_entry(v):
@@ -331,13 +331,37 @@ def decide(r, veto, prev, conf, force=False):
     return "worse", "多數預報來源改判雲量偏多"
 
 
+def camera_clear(details):
+    """回傳目前判定晴朗的相機結果，沒有就 None。天還沒黑時相機不會判定晴朗。"""
+    for c in (details or {}).get("cams", []):
+        res = c["res"]
+        if res and res.get("ok") and res.get("state") == "clear":
+            return res
+    return None
+
+
+def decide_with_camera(r, veto, cam, prev, conf, force=False):
+    """相機實拍優先於預報。cam 只在「今晚」且相機看到晴朗時有值：
+      每地點每晚第一次看到 → 通知「實拍晴朗」（預報通知過也照發）；先前轉差後又看到 → 再次轉晴。
+      看過實拍晴朗之後，預報單獨改判不算轉差，要即時資料（相機雲多、衛星、測站）否決才算。"""
+    if prev and not force and prev["count"] >= conf.get("max_notifications_per_night", 6):
+        return None, None
+    if cam:
+        if force or not (prev and prev.get("cam")):
+            return "cam_clear", None
+        return ("clear_again" if prev["status"] == "bad" else None), None
+    if prev and prev.get("cam") and not r["pass"] and not veto and not force:
+        return None, None
+    return decide(r, veto, prev, conf, force)
+
+
 def confirm_change(state, key, prev, kind, now, conf, force=False):
     """狀態變化（轉差／再次轉晴）要連續 confirm_checks 次檢查都成立才通知，避免星星數、雲量在門檻附近來回跳動。
     第一次看到只記在 state 的 cand 欄位；中間斷掉（又變回原狀態）或隔太久就重算。首次的「預報晴朗」不用等。"""
     need = 1 if force else conf.get("confirm_checks", 2)
     if prev is None or need <= 1:
         return kind
-    if kind in (None, "clear"):
+    if kind in (None, "clear", "cam_clear"):
         for k in ("cand", "cand_n", "cand_t"):
             prev.pop(k, None)
         state[key] = prev
@@ -354,6 +378,15 @@ def build_message(site, r, kind="clear"):
     lines = []
     if kind == "worse":
         lines += [f"原因：{r.get('why_bad')}", "先前通知過這晚晴朗，現況已經不同。", ""]
+    elif kind == "cam_clear":
+        cam = r["cam"]
+        proxy = f"（代用影像，非{site['name']}本地）" if cam.get("proxy") else ""
+        lines.append(f"{cam['checked_at']:%H:%M} {cam['label']}相機拍到晴朗星空{proxy}：{cam['note']}")
+        if r.get("veto"):
+            lines.append(f"注意：{r['veto']}")
+        if not r["pass"]:
+            lines.append("注意：預報原本不看好這一晚")
+        lines.append("")
     elif kind == "clear_again":
         lines += ["先前通知後曾轉差，現在又轉晴。", ""]
     lines += [f"{r['label']:%m/%d} 夜 天文暗夜 {h0:%H:%M}–{h1:%H:%M}（{len(r['hours'])} 小時）",
@@ -514,8 +547,10 @@ def main():
             groups.update(got)
 
         nights = dark_nights(site, now, conf["horizon_hours"])
-        # 儀表板和紀錄檔都需要每個地點的現況，不只預報晴朗的地點
-        live_cache = live_checks(site, conf, now) if args.dashboard or args.history else None
+        tonight = (now - timedelta(hours=12)).date()  # 和 dark_nights 的夜晚標籤同一套算法
+        watch_cam = bool(site.get("webcams")) and sky_at(now, site["lat"], site["lon"])[0] < -12
+        # 儀表板和紀錄檔都需要每個地點的現況；天黑後有相機的地點也要看，才能通知實拍晴朗
+        live_cache = live_checks(site, conf, now) if args.dashboard or args.history or watch_cam else None
         results = evaluate(site, nights, groups, conf)
         outlook = None
         if args.dashboard:
@@ -541,17 +576,20 @@ def main():
                 print("     " + " ".join(f"{n}:{round(p['mean'])}%{'✓' if p['ok'] else '✗'}" for n, p in per.items()))
             key = f"{site['name']}|{r['label']}"
             veto = None
+            prev = prev_entry(state.get(key))
+            cam = r["cam"] = camera_clear(live_cache[2]) if live_cache and r["label"] == tonight else None
+            seen = bool(prev and prev.get("cam"))  # 這一晚通知過實拍晴朗
             # 即時影像只對「快到或正在進行」的夜晚有意義；更遠的夜晚雲況還會變，不用現況否決
-            if r["pass"] and r["hours"][0]["t"] - now <= timedelta(hours=conf.get("live", {}).get("veto_within_hours", 6)):
+            if ((r["pass"] or cam or seen)
+                    and r["hours"][0]["t"] - now <= timedelta(hours=conf.get("live", {}).get("veto_within_hours", 6))):
                 if live_cache is None:
                     live_cache = live_checks(site, conf, now)
                 veto, notes, _ = live_cache
                 r["live"] = notes
                 r["veto"] = veto
                 if veto:
-                    print(f"  → 預報晴朗，但{veto}")
-            prev = prev_entry(state.get(key))
-            kind, why = decide(r, veto, prev, conf, args.force)
+                    print(f"  → {'預報晴朗，但' if r['pass'] else '即時資料：'}{veto}")
+            kind, why = decide_with_camera(r, veto, cam, prev, conf, args.force)
             raw = kind
             kind = confirm_change(state, key, prev, kind, now, conf, args.force)
             if raw and not kind:
@@ -572,15 +610,19 @@ def main():
             sys.exit("有需要通知的狀態變化，但沒有設定環境變數 NTFY_TOPIC")
         # 同一次執行的結果合併成一則通知，避免一次跳出一堆
         kinds = {k for *_, k in pending}
+        # 用代用相機判定實拍晴朗的地點，標題也要註明
+        proxied = {s["name"] for s, r, _, k in pending if k == "cam_clear" and r["cam"]["proxy"]}
         if len(pending) == 1:
             site, r, _, kind = pending[0]
-            title = f"{KIND_ICON[kind]} {site['name']} {r['label']:%m/%d} 夜{KIND_TITLE[kind]}"
+            title = (f"{KIND_ICON[kind]} {site['name']} {r['label']:%m/%d} 夜{KIND_TITLE[kind]}"
+                     + ("（代用影像）" if proxied else ""))
             body = build_message(site, r, kind)
         else:
-            names = "、".join(dict.fromkeys(s["name"] for s, *_ in pending))
+            names = "、".join(dict.fromkeys(s["name"] + ("（代用）" if s["name"] in proxied else "") for s, *_ in pending))
             if len(kinds) == 1:
                 kind = next(iter(kinds))
-                title = f"{KIND_ICON[kind]} {len(pending)} 個夜晚{KIND_TITLE[kind]}：{names}"
+                title = (f"{KIND_ICON[kind]} 實拍晴朗：{names}" if kind == "cam_clear"
+                         else f"{KIND_ICON[kind]} {len(pending)} 個夜晚{KIND_TITLE[kind]}：{names}")
             else:
                 good = sum(k != "worse" for *_, k in pending)
                 title = f"星空狀況更新：{good} 個晴朗、{len(pending) - good} 個轉差（{names}）"
@@ -593,6 +635,9 @@ def main():
             old = prev_entry(state.get(key))
             state[key] = {"status": "bad" if kind == "worse" else "clear", "time": now.isoformat(timespec="minutes"),
                           "count": (old["count"] if old else 0) + 1}
+            seen_at = state[key]["time"] if kind == "cam_clear" else (old or {}).get("cam")
+            if seen_at:
+                state[key]["cam"] = seen_at
         sent = len(pending)
         print(f"→ 已推播 1 則通知（涵蓋 {sent} 個夜晚的狀態）")
     elif pending:
