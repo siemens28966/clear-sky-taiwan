@@ -320,7 +320,9 @@ PROMPT = ("這是一個戶外天空／山景的即時攝影機畫面，我要判
 
 def count_stars(im, circle=(640, 385, 230), thr=18, min_peak=60):
     """數全天域相機畫面裡的星星（純本機影像處理，不需 API）。
-    做法：每個像素減掉周圍的模糊背景，找比背景亮 thr 以上的局部最亮點。
+    做法：每個像素減掉周圍的模糊背景，找比背景亮 thr 以上的局部最亮點，
+    再要求周圍一圈（半徑 5 的 16 點）至少 14 點比它暗 thr 以上——星星是孤立的點；
+    被城市光照亮的雲，亮部邊緣和顆粒只有部分方向比較暗，不能算。相鄰的像素只算一顆。
     circle=(中心x, 中心y, 半徑)：只數這個圓裡面，避開邊緣的樹木與遮蔽物。"""
     import numpy as np
     from PIL import ImageFilter
@@ -331,7 +333,20 @@ def count_stars(im, circle=(640, 385, 230), thr=18, min_peak=60):
     cx, cy, r = circle
     yy, xx = np.ogrid[:a.shape[0], :a.shape[1]]
     mask = (xx - cx) ** 2 + (yy - cy) ** 2 <= r * r
-    return int(((a == mx) & (res >= thr) & (a >= min_peak) & mask).sum())
+    peak = (a == mx) & (res >= thr) & (a >= min_peak) & mask
+    ring = [(round(5 * math.sin(k * math.pi / 8)), round(5 * math.cos(k * math.pi / 8))) for k in range(16)]
+    darker = sum((a - np.roll(a, (-dy, -dx), (0, 1)) >= thr).astype(np.int8) for dy, dx in ring)
+    pts = set(map(tuple, np.argwhere(peak & (darker >= 14)).tolist()))
+    n = 0
+    while pts:  # 相距 2 像素以內的峰值屬於同一顆
+        stack, n = [pts.pop()], n + 1
+        while stack:
+            y, x = stack.pop()
+            for q in [(y + dy, x + dx) for dy in range(-2, 3) for dx in range(-2, 3)]:
+                if q in pts:
+                    pts.remove(q)
+                    stack.append(q)
+    return n
 
 
 def youtube_live_streams(channel):
