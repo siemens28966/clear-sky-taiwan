@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
 
 import requests
@@ -349,13 +350,25 @@ def count_stars(im, circle=(640, 385, 230), thr=18, min_peak=60):
     return n
 
 
-def youtube_live_streams(channel):
-    """讀頻道的「直播」分頁，回傳目前直播中的 [(標題, 影片ID)]（不需 API key）。讀不到或版面改了會丟例外。"""
+def youtube_live_streams(channel, tries=3, wait=3):
+    """讀頻道的「直播」分頁，回傳目前直播中的 [(標題, 影片ID)]（不需 API key）。
+    YouTube 偶爾會回沒有影片清單的頁面，所以最多讀 tries 次；都失敗（或版面改了）才丟例外。"""
+    for i in range(1, tries + 1):
+        try:
+            return _youtube_live_once(channel)
+        except Exception as e:  # noqa: BLE001
+            print(f"[直播清單] 第 {i}/{tries} 次讀取失敗：{e}")
+            if i == tries:
+                raise
+            time.sleep(wait)
+
+
+def _youtube_live_once(channel):
     r = _get(f"https://www.youtube.com/{channel}/streams",
              headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "zh-TW"})
     m = re.search(r"var ytInitialData = (\{.*?\});</script>", r.text, re.S)
     if not m:
-        raise ValueError("頻道頁面裡沒有影片清單")
+        raise ValueError(f"頻道頁面裡沒有影片清單（{_page_hint(r)}）")
 
     def find(o, key):
         if isinstance(o, dict):
@@ -375,8 +388,17 @@ def youtube_live_streams(channel):
         if live_now and title and item.get("contentId"):
             out.append((title, item["contentId"]))
     if not out:
-        raise ValueError("頻道頁面裡找不到任何直播中的影片")
+        raise ValueError(f"頻道頁面裡找不到任何直播中的影片（{_page_hint(r)}）")
     return out
+
+
+def _page_hint(r):
+    """診斷用：回應的網址、大小、標題，以及頁面裡有哪些已知的版面記號。"""
+    title = re.search(r"<title>(.*?)</title>", r.text, re.S)
+    marks = [k for k in ("ytInitialData", "lockupViewModel", "videoRenderer", "consent.youtube.com", "recaptcha")
+             if k in r.text]
+    return (f"網址 {r.url.split('?')[0]}，{len(r.text)} 字元，標題「{title.group(1).strip()[:60] if title else '無'}」，"
+            f"含 {', '.join(marks) or '無已知記號'}")
 
 
 def resolve_youtube(conf):
