@@ -487,6 +487,8 @@ def main():
     pending = []
     report = []  # 給儀表板用：每個地點的完整結果
 
+    live.resolve_youtube(conf)  # 直播重開過的相機，先換成現在的影片 ID
+
     om = conf["sources"].get("open_meteo", {})
     if om.get("enabled"):
         try:

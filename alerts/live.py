@@ -10,6 +10,7 @@ import io
 import json
 import math
 import os
+import re
 from datetime import datetime, timedelta, timezone
 
 import requests
@@ -333,6 +334,65 @@ def count_stars(im, circle=(640, 385, 230), thr=18, min_peak=60):
     return int(((a == mx) & (res >= thr) & (a >= min_peak) & mask).sum())
 
 
+def youtube_live_streams(channel):
+    """讀頻道的「直播」分頁，回傳目前直播中的 [(標題, 影片ID)]（不需 API key）。讀不到或版面改了會丟例外。"""
+    r = _get(f"https://www.youtube.com/{channel}/streams",
+             headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "zh-TW"})
+    m = re.search(r"var ytInitialData = (\{.*?\});</script>", r.text, re.S)
+    if not m:
+        raise ValueError("頻道頁面裡沒有影片清單")
+
+    def find(o, key):
+        if isinstance(o, dict):
+            if key in o:
+                yield o[key]
+            for v in o.values():
+                yield from find(v, key)
+        elif isinstance(o, list):
+            for v in o:
+                yield from find(v, key)
+
+    out = []
+    for item in find(json.loads(m.group(1)), "lockupViewModel"):
+        live_now = any(b.get("badgeStyle") == "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE"
+                       for b in find(item, "thumbnailBadgeViewModel"))
+        title = item.get("metadata", {}).get("lockupMetadataViewModel", {}).get("title", {}).get("content")
+        if live_now and title and item.get("contentId"):
+            out.append((title, item["contentId"]))
+    if not out:
+        raise ValueError("頻道頁面裡找不到任何直播中的影片")
+    return out
+
+
+def resolve_youtube(conf):
+    """直播重開會換影片 ID。有設 youtube_title 的相機，到頻道的直播清單找標題含這段字的直播，
+    換成它現在的 ID；頻道讀不到或找不到標題，就沿用設定裡的 youtube。不會丟例外。"""
+    default = conf.get("live", {}).get("youtube_channel")
+    lists = {}
+    for site in conf["sites"]:
+        for cam in site.get("webcams", []):
+            title, channel = cam.get("youtube_title"), cam.get("youtube_channel", default)
+            if not title or not channel:
+                continue
+            if channel not in lists:
+                try:
+                    lists[channel] = youtube_live_streams(channel)
+                except Exception as e:  # noqa: BLE001 — 找不到新網址不能擋住整次執行
+                    print(f"[警告] 讀不到 YouTube 頻道 {channel}，沿用設定裡的直播網址：{e}")
+                    lists[channel] = None
+            if lists[channel] is None:
+                continue
+            ids = [vid for name, vid in lists[channel] if title in name]
+            old = cam.get("youtube")
+            if not ids:
+                print(f"[警告] {cam['label']}：頻道上沒有直播中的「{title}」，沿用設定裡的網址 {old}")
+            elif old in ids:
+                print(f"[直播網址] {cam['label']}：{old}（設定的網址仍在直播）")
+            else:
+                cam["youtube"] = ids[0]
+                print(f"[直播網址] {cam['label']}：直播換了網址，{old} → {ids[0]}")
+
+
 def cam_url(cam):
     if cam.get("youtube"):  # YouTube 直播：直接抓它持續更新的即時縮圖（1280×720），不需要 yt-dlp
         return f"https://i.ytimg.com/vi/{cam['youtube']}/maxresdefault_live.jpg"
@@ -413,6 +473,7 @@ if __name__ == "__main__":
         sys.stdout.reconfigure(encoding="utf-8")
     cfg = json.loads((here / "config.json").read_text(encoding="utf-8"))
     (here / "snap").mkdir(exist_ok=True)
+    resolve_youtube(cfg)
     for site in cfg["sites"]:
         for cam in site.get("webcams", []):
             if cam.get("method") != "stars":
